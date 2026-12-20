@@ -1,0 +1,34 @@
+# ---------------------------------------------------------------------------
+# A declarative kagent 1.0 Agent: WHAT it does (inline template) + WHERE it runs
+# (this namespace's Harness). No tools: it only proves the lifecycle
+# Agent -> Substrate actor template + golden tag -> one actor per session.
+#
+# The model is the platform's shared ModelConfig kagent/shared-openai
+# (allowedNamespaces: All, bounded by kagent's watch list). The OpenAI key never
+# leaves `kagent`: Substrate's egress gateway injects it, under the atespace's
+# credentialProvider grant (platform substrate values). Anthropic or a local
+# Ollama model would be a local ModelConfig here instead (later examples).
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: hello-agent
+  labels:
+    examples.platform.archistrate.dev/name: 01-hello-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  harnessRef:
+    name: hello-agent
+  template:
+    inline:
+      description: >-
+        archistrate-workloads example 01-hello-agent: a minimal declarative agent
+        that greets the caller. It has no tools.
+      modelConfig:
+        name: shared-openai
+        namespace: kagent
+      systemPrompt: |
+        You are hello-agent, the first example agent of the Archistrate platform.
+        Answer in one short sentence. When asked to greet, reply with a greeting
+        that contains the word "hello". You have no tools and no other abilities.

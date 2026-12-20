@@ -15,6 +15,11 @@
 #   ex_kc_role_exists <role>                 exit 0 if the realm role exists
 #   ex_kc_sa_grant <clientId> <role...>      grant realm roles to a client's service account
 #   ex_kc_sync_realm [args...]               run the platform's realm sync (kind)
+#   ex_kc_user_id <username>                 the user's id (Keycloak `sub`), empty if absent
+#   ex_kc_user_ensure <user> <pw> <group...> create or update a throwaway user (verified
+#                                            example.com email, no required actions),
+#                                            set its password, join the groups
+#   ex_kc_user_delete <username>             delete the user if present
 #
 #   EX_KC_NAMESPACE  keycloak   EX_KC_REALM  platform
 # Each kcadm call starts a JVM. Call ex_kc_login once in the script's own shell
@@ -87,6 +92,44 @@ ex_kc_sa_grant() {
 ex_kc_example_roles() {
   ex_kcadm get roles -r "$EX_KC_REALM" --fields name --format csv --noquotes \
     | grep -E "^ex-$EX_NAME(-|$)" | sed 's/^/keycloak realm role /' || true
+}
+
+ex_kc_user_id() {
+  ex_kcadm get users -r "$EX_KC_REALM" -q "username=$1" -q exact=true --fields id --format csv --noquotes | head -1
+}
+
+ex_kc_user_ensure() {
+  local username="$1" password="$2"; shift 2
+  local uid group gid fields
+  fields=(-s enabled=true -s "email=$username@example.com" -s emailVerified=true
+          -s "firstName=Example" -s "lastName=$EX_NAME" -s 'requiredActions=[]')
+  uid="$(ex_kc_user_id "$username")"
+  if [[ -z "$uid" ]]; then
+    ex_kcadm create users -r "$EX_KC_REALM" -s "username=$username" "${fields[@]}" >/dev/null
+    uid="$(ex_kc_user_id "$username")"
+    [[ -n "$uid" ]] || ex_die "Keycloak user $username was not created."
+    ex_ok "Keycloak user $username created"
+  else
+    ex_kcadm update "users/$uid" -r "$EX_KC_REALM" "${fields[@]}" >/dev/null
+    ex_ok "Keycloak user $username exists"
+  fi
+  ex_kcadm set-password -r "$EX_KC_REALM" --userid "$uid" --new-password "$password" >/dev/null
+  for group in "$@"; do
+    gid="$(ex_kcadm get groups -r "$EX_KC_REALM" --fields id,name \
+      | jq -r --arg g "$group" '.[] | select(.name == $g) | .id' | head -1)"
+    [[ -n "$gid" ]] || ex_die "Keycloak group $group not found in realm $EX_KC_REALM."
+    ex_kcadm update "users/$uid/groups/$gid" -r "$EX_KC_REALM" -s "realm=$EX_KC_REALM" -s "userId=$uid" \
+      -s "groupId=$gid" -n >/dev/null
+    ex_ok "Keycloak user $username in group $group"
+  done
+}
+
+ex_kc_user_delete() {
+  local username="$1" uid
+  uid="$(ex_kc_user_id "$username")"
+  if [[ -z "$uid" ]]; then ex_ok "Keycloak user $username already absent"; return 0; fi
+  ex_kcadm delete "users/$uid" -r "$EX_KC_REALM" >/dev/null
+  ex_ok "Keycloak user $username deleted"
 }
 
 ex_kc_sync_realm() {
