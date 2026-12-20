@@ -76,9 +76,16 @@ ex_revision() {
   printf 'main\n'
 }
 
-# ex_resolve_revision: resolve EX_REVISION once, in the calling shell.
+# ex_resolve_revision: resolve EX_REVISION once, in the calling shell, and the
+# commit it points to on origin (EX_REVISION_SHA; empty if it can't be resolved,
+# e.g. a SHA not at a ref tip), so ex_app_wait can ignore a stale sync status.
 ex_resolve_revision() {
   [[ -n "$EX_REVISION" ]] || EX_REVISION="$(ex_revision)"
+  if [[ -z "${EX_REVISION_SHA:-}" ]]; then
+    EX_REVISION_SHA="$(GIT_TERMINAL_PROMPT=0 git -C "$EX_REPO_ROOT" ls-remote origin \
+      "refs/heads/$EX_REVISION" "refs/tags/$EX_REVISION^{}" "refs/tags/$EX_REVISION" 2>/dev/null | awk 'NR==1{print $1}')"
+    if [[ -z "$EX_REVISION_SHA" && "$EX_REVISION" =~ ^[0-9a-f]{40}$ ]]; then EX_REVISION_SHA="$EX_REVISION"; fi
+  fi
 }
 
 # ex_prereq_apply / ex_prereq_delete: the example's admin-applied prereq/ folder.
@@ -107,7 +114,7 @@ metadata:
   labels:
     $EX_NAME_LABEL: "$EX_NAME"
   finalizers:
-    - resources-finalizer.argocd.argoproj.io
+    - resources-finalizer.argocd.argoproj.io/foreground
 spec:
   project: $EX_ARGOCD_PROJECT
   source:
@@ -132,18 +139,21 @@ EOF
     argocd.argoproj.io/refresh=hard >/dev/null
 }
 
-# ex_app_wait [timeout]: until the Application is Synced and Healthy.
+# ex_app_wait [timeout]: until the Application is Synced and Healthy at EX_REVISION_SHA.
 ex_app_wait() {
-  local timeout="${1:-$EX_TIMEOUT}" deadline json sync health phase
+  local timeout="${1:-$EX_TIMEOUT}" deadline json sync health phase revision
+  ex_resolve_revision
   deadline=$((SECONDS + timeout))
-  ex_log "Waiting for $EX_APP to be Synced/Healthy (up to ${timeout}s)"
+  ex_log "Waiting for $EX_APP to be Synced/Healthy at ${EX_REVISION_SHA:0:7} (up to ${timeout}s)"
   while :; do
     json="$(kubectl -n "$EX_ARGOCD_NAMESPACE" get application "$EX_APP" -o json 2>/dev/null || echo '{}')"
     sync="$(jq -r '.status.sync.status // "Unknown"' <<<"$json")"
     health="$(jq -r '.status.health.status // "Unknown"' <<<"$json")"
     phase="$(jq -r '.status.operationState.phase // ""' <<<"$json")"
-    if [[ "$sync" == "Synced" && "$health" == "Healthy" && "$phase" != "Running" ]]; then
-      ex_ok "$EX_APP Synced/Healthy at $(jq -r '.status.sync.revision // "?" | .[0:7]' <<<"$json")"
+    revision="$(jq -r '.status.sync.revision // ""' <<<"$json")"
+    if [[ "$sync" == "Synced" && "$health" == "Healthy" && "$phase" != "Running" \
+          && ( -z "${EX_REVISION_SHA:-}" || "$revision" == "$EX_REVISION_SHA" ) ]]; then
+      ex_ok "$EX_APP Synced/Healthy at ${revision:0:7}"
       return 0
     fi
     if (( SECONDS >= deadline )); then

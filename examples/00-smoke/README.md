@@ -34,9 +34,9 @@ examples/00-smoke/teardown.sh
 ==> Negative checks (the examples AppProject must refuse these)
     argo cd: application destination server 'https://kubernetes.default.svc' and namespace 'default' do not match any of the allowed destinations in project 'examples'
   ok   destination outside ex-* is refused
-    argo cd: resource rbac.authorization.k8s.io:ClusterRole is not permitted in project examples.
+    argo cd: one or more synchronization tasks are not valid: resource rbac.authorization.k8s.io:ClusterRole is not permitted in project examples. Retrying attempt #1 at 2:44AM.
   ok   cluster-scoped kind (ClusterRole) is refused
-    argo cd: resource rbac.authorization.k8s.io:Role is not permitted in project examples.
+    argo cd: one or more synchronization tasks are not valid: resource rbac.authorization.k8s.io:Role is not permitted in project examples. Retrying attempt #1 at 2:44AM.
   ok   namespaced kind outside the whitelist (Role) is refused
   ok   no forbidden object was created
 ==> All checks passed.
