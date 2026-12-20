@@ -7,7 +7,7 @@
 //! |---|---|
 //! | `EX11_KAFKA_BOOTSTRAP` | bootstrap servers (required) |
 //! | `EX11_KAFKA_SECURITY_PROTOCOL` | `SASL_SSL` (default), `SSL`, `SASL_PLAINTEXT`, `PLAINTEXT` |
-//! | `EX11_KAFKA_CA` | PEM file of the broker CA (the Strimzi cluster CA); default: the system store |
+//! | `EX11_KAFKA_CA` | PEM file of the broker CA (the Strimzi cluster CA); default: the system store file |
 //! | `EX11_OIDC_TOKEN_ENDPOINT` | OIDC token endpoint for OAUTHBEARER client credentials |
 //! | `EX11_OIDC_CLIENT_ID` / `EX11_OIDC_CLIENT_SECRET` | the component's Keycloak client (= Kafka principal) |
 //! | `EX11_OIDC_SCOPE` | optional scope |
@@ -113,7 +113,13 @@ impl KafkaEnv {
         c.set("bootstrap.servers", &self.bootstrap)
             .set("security.protocol", &self.security_protocol)
             .set("client.id", &self.client_name);
-        if let Some(ca) = &self.ca_location {
+        // librdkafka's OpenSSL is linked statically, so its compiled-in CA paths don't
+        // exist: always name a CA file (the given broker CA, else the system store).
+        if let Some(ca) = self
+            .ca_location
+            .clone()
+            .or_else(|| system_bundle().map(|p| p.to_string_lossy().into_owned()))
+        {
             c.set("ssl.ca.location", ca);
         }
         match &self.auth {
@@ -131,8 +137,7 @@ impl KafkaEnv {
                 if let Some(scope) = scope {
                     c.set("sasl.oauthbearer.scope", scope);
                 }
-                if !self.https_extra_ca.is_empty() {
-                    let bundle = https_ca_bundle(&self.https_extra_ca)?;
+                if let Some(bundle) = https_ca_bundle(&self.https_extra_ca)? {
                     c.set("https.ca.location", bundle.to_string_lossy());
                 }
             }
@@ -223,14 +228,27 @@ const SYSTEM_BUNDLES: [&str; 3] = [
     "/etc/ssl/cert.pem",
 ];
 
-/// librdkafka's `https.ca.location` takes ONE file. On kind the token endpoint
-/// is signed either by Let's Encrypt (system store) or by the per-machine local
-/// CA, so write a bundle of both into the temp dir.
-fn https_ca_bundle(extra: &[PathBuf]) -> Result<PathBuf> {
+fn system_bundle() -> Option<PathBuf> {
+    SYSTEM_BUNDLES
+        .iter()
+        .map(Path::new)
+        .find(|p| p.exists())
+        .map(Path::to_path_buf)
+}
+
+/// The CA file for the token endpoint (`https.ca.location` takes ONE file). On
+/// kind the endpoint is signed either by Let's Encrypt (system store) or by the
+/// per-machine local CA, so with extras this writes a bundle of both into the
+/// temp dir. `None` when there is nothing to trust explicitly.
+fn https_ca_bundle(extra: &[PathBuf]) -> Result<Option<PathBuf>> {
+    let system = system_bundle();
+    if extra.is_empty() {
+        return Ok(system);
+    }
     let path = std::env::temp_dir().join(format!("ex11-https-ca-{}.pem", std::process::id()));
     let mut out =
         std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
-    if let Some(system) = SYSTEM_BUNDLES.iter().map(Path::new).find(|p| p.exists()) {
+    if let Some(system) = system {
         out.write_all(&std::fs::read(system)?)?;
         out.write_all(b"\n")?;
     }
@@ -239,5 +257,5 @@ fn https_ca_bundle(extra: &[PathBuf]) -> Result<PathBuf> {
         out.write_all(&pem)?;
         out.write_all(b"\n")?;
     }
-    Ok(path)
+    Ok(Some(path))
 }

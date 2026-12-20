@@ -129,7 +129,18 @@ impl ClientContext for Ctx {
         let code = error.rdkafka_error_code().unwrap_or(RDKafkaErrorCode::Fail);
         self.errors.lock().unwrap().push((code, reason.to_owned()));
     }
-    fn log(&self, _level: RDKafkaLogLevel, _fac: &str, _log_message: &str) {}
+    // librdkafka calls the log callback from its own threads, so an authentication
+    // failure is seen even when the client is never polled.
+    fn log(&self, _level: RDKafkaLogLevel, _fac: &str, log_message: &str) {
+        if log_message.contains("SASL authentication error")
+            || log_message.contains("Authentication failed")
+        {
+            self.errors
+                .lock()
+                .unwrap()
+                .push((RDKafkaErrorCode::Authentication, log_message.to_owned()));
+        }
+    }
 }
 impl ConsumerContext for Ctx {}
 
@@ -292,7 +303,14 @@ async fn produce(env: &KafkaEnv, topic: &str, expect: Expect) -> Result<bool> {
 
 fn connect(env: &KafkaEnv, expect: Expect) -> Result<bool> {
     let (c, ctx) = consumer(env)?;
-    let got = match c.fetch_metadata(None, Timeout::After(Duration::from_secs(20))) {
+    let res = c.fetch_metadata(None, Timeout::After(Duration::from_secs(20)));
+    if res.is_err() {
+        // Serve queued error events (the error callback runs on poll).
+        for _ in 0..10 {
+            let _ = c.poll(Duration::from_millis(100));
+        }
+    }
+    let got = match res {
         Ok(md) => {
             println!(
                 "connected: {} brokers, {} topics visible",
