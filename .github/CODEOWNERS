@@ -1,0 +1,8 @@
+# Default owner: every change needs the maintainer's eye. Add path-specific owners
+# below this line as teams/agents take ownership (later rules win).
+* @senglehardt
+
+# Governance documents stay with the owner even when units get other owners.
+/agents/*/charter.yaml @senglehardt
+/models/ @senglehardt
+/.github/ @senglehardt

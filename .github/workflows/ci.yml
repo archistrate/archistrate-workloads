@@ -1,0 +1,81 @@
+# ---------------------------------------------------------------------------
+# PR gate: the ONE status check the `main` ruleset requires (`ci-ok`).
+#
+# Every job runs on every PR (they're cheap), so no required check is ever
+# skipped by a path filter. The Rust job is a no-op until a root Cargo.toml
+# exists. `ci-ok` aggregates: a failed or cancelled job fails the gate.
+# Ruleset: .github/rulesets/main.json
+# ---------------------------------------------------------------------------
+name: ci
+
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  YAMLLINT_VERSION: 1.38.0
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install yamllint
+        run: pipx install "yamllint==${YAMLLINT_VERSION}"
+      - name: shellcheck + yamllint
+        run: scripts/lint.sh
+
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          curl -fsSLo /tmp/kubeconform.tgz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/kubeconform.tgz -C /usr/local/bin kubeconform
+      - name: Render kind, dev and prod + kubeconform
+        run: |
+          kubectl version --client
+          helm version
+          scripts/render.sh kind dev prod
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo fmt + clippy
+        run: |
+          if [[ ! -f Cargo.toml ]]; then echo "No Cargo workspace yet; skipping."; exit 0; fi
+          rustup component add rustfmt clippy
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+  ci-ok:
+    needs: [lint, render, rust]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required validations passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            case "$r" in
+              success|skipped) ;;
+              *) echo "::error::a validation job ended with '$r'"; exit 1 ;;
+            esac
+          done

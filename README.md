@@ -1,0 +1,60 @@
+# Archistrate Workloads
+
+Agents, MCP servers, apps, services and workflows that run on
+[Archistrate Platform](https://github.com/archistrate/archistrate-platform). The platform repo owns the cluster:
+identity, data, messaging, observability and the agent runtimes. This repo owns what runs on it.
+
+> **Status:** skeleton (roadmap Step E.0). Only [`examples/`](examples/) has content. Building-block folders fill up
+> from Phase 2 onward, when the platform's tenant ApplicationSet starts discovering them.
+
+## Layout
+
+Building blocks are organized by type, and `systems/` composes them
+([platform plan §3.2](https://github.com/archistrate/archistrate-platform/blob/main/docs/roadmap/PLAN.md), D9).
+Every unit is self-contained: code, deployment, governance and tests.
+
+| Path | What |
+|---|---|
+| [`apps/<app>/`](apps/) | Business apps, web UIs, dashboards and APIs (`app.yaml` + `src/` + `deploy/`) |
+| [`agents/<agent>/`](agents/) | kagent agents: `charter.yaml` (governance), `agent.yaml`, prompts, skills, evals |
+| [`mcp/<server>/`](mcp/) | MCP servers (Rust by default), `mcp.yaml` tool inventory |
+| [`harnesses/<name>/`](harnesses/) | Bring-your-own kagent harness images (adapters) |
+| [`services/<svc>/`](services/) | Non-agent runtime services (agent-waker, hitl-hub, matrix-bridge) |
+| [`workflows/archistrate.dev/`](workflows/) | Argo Workflows templates, Argo Events sensors and event sources |
+| [`events/`](events/) | CloudEvents data schemas and Kafka topic claims |
+| [`systems/<system>/`](systems/) | Compositions: which agents, MCP servers, workflows and topics form a solution |
+| [`models/`](models/) | LLM routing and memory policy |
+| [`libs/`](libs/) | Shared libraries (`rust/`, `go/`, `python/`) |
+| [`tools/`](tools/) | Charter compiler and scaffolder CLIs |
+| [`templates/`](templates/) | Unit templates for the scaffolder, harvested from `examples/` |
+| [`examples/`](examples/) | Script-deployed portfolio examples (Phase E). Argo CD never auto-discovers them |
+| [`docs/adr/`](docs/adr/) | Decisions for this repo |
+
+Each unit ships `kind`, `dev` and `prod` overlays (`deploy/envs/<env>/`) from its first PR, and CI renders all three,
+even though only kind is deployed today (portability rule 1).
+
+## Examples
+
+```bash
+export KUBECONFIG=~/.kube/config-remote      # or whichever kind cluster use-cluster.sh selected
+examples/00-smoke/deploy.sh
+examples/00-smoke/verify.sh
+examples/00-smoke/teardown.sh
+```
+
+See [examples/README.md](examples/README.md) for the catalog and the prerequisites.
+
+## Validate
+
+```bash
+scripts/lint.sh                 # shellcheck + yamllint
+scripts/render.sh kind dev prod # render every unit and example, then kubeconform
+```
+
+CI runs the same checks through [.github/workflows/ci.yml](.github/workflows/ci.yml).
+
+## License
+
+[Apache License 2.0](LICENSE) ([ADR 0001](docs/adr/0001-license.md)). Contributions are accepted under the DCO; see
+[CONTRIBUTING.md](CONTRIBUTING.md). "Archistrate" is a trademark of Steven Englehardt; see the platform's
+[TRADEMARKS.md](https://github.com/archistrate/archistrate-platform/blob/main/TRADEMARKS.md).

@@ -1,0 +1,5 @@
+# The archistrate-platform contract this repo targets (platform plan §3.1).
+# The platform publishes contract tags `contract-v1alpha1.N` from Phase 1 on; until then nothing is pinned and the
+# examples rely on the pre-tenancy compromise (platform plan, Phase E).
+platform: https://github.com/archistrate/archistrate-platform
+contract: none

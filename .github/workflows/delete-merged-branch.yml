@@ -1,0 +1,54 @@
+# ---------------------------------------------------------------------------
+# Delete the PR's head (feature) branch after it merges into main.
+#
+# Fires when a pull request targeting `main` is closed; only acts when the PR
+# was actually MERGED (not just closed) and the head branch lives in THIS repo
+# (never a fork — fork PRs get a read-only token and aren't ours to delete).
+# A safety guard refuses to delete long-lived branches (main/master/prod) in
+# the unlikely event one is ever the head of a PR into main.
+# ---------------------------------------------------------------------------
+name: delete-merged-branch
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - main
+
+# Least privilege: only the branch-delete needs write on repo contents.
+permissions:
+  contents: write
+
+# If several PRs merge in quick succession, let each deletion run independently.
+concurrency:
+  group: "delete-merged-branch-${{ github.event.pull_request.head.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  delete-branch:
+    # Merged (not merely closed) + same-repo head branch (exclude forks).
+    # yamllint disable-line rule:line-length
+    if: ${{ github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete head branch
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = context.payload.pull_request.head.ref;
+            const protectedBranches = ["main", "master", "prod"];
+            if (protectedBranches.includes(branch)) {
+              core.notice(`Refusing to delete protected branch: ${branch}`);
+              return;
+            }
+            try {
+              await github.rest.git.deleteRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `heads/${branch}`,
+              });
+              core.notice(`Deleted branch: ${branch}`);
+            } catch (error) {
+              // Already gone (e.g. "Delete branch on merge" setting) — not an error.
+              core.notice(`Could not delete branch '${branch}' (may already be deleted): ${error.message}`);
+            }

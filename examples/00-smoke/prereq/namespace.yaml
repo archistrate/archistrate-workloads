@@ -1,0 +1,38 @@
+# Admin-applied by deploy.sh (pre-tenancy compromise): the example's namespace and
+# the Argo CD controller's rights in it. The `examples` AppProject has an empty
+# clusterResourceWhitelist, so Argo CD can't create the namespace itself.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ex-00-smoke
+  labels:
+    examples.platform.archistrate.dev/name: 00-smoke
+---
+# Only the kinds this example syncs (the AppProject whitelist is the outer limit).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argocd-appcontroller-ns
+  namespace: ex-00-smoke
+  labels:
+    examples.platform.archistrate.dev/name: 00-smoke
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argocd-appcontroller-ns
+  namespace: ex-00-smoke
+  labels:
+    examples.platform.archistrate.dev/name: 00-smoke
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argocd-appcontroller-ns
+subjects:
+  - kind: ServiceAccount
+    name: argocd-application-controller
+    namespace: argocd

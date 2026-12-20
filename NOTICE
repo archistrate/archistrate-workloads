@@ -1,0 +1,12 @@
+Archistrate Workloads
+Copyright 2026 Steven Englehardt
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It deploys onto Archistrate Platform (https://github.com/archistrate/archistrate-platform)
+and references third-party container images and APIs, each under its own license.
+Third-party code vendored into this repository, if any, keeps its upstream
+LICENSE and NOTICE files.
+
+"Archistrate" is a trademark of Steven Englehardt. See
+https://github.com/archistrate/archistrate-platform/blob/main/TRADEMARKS.md.

@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: smoke
+  labels:
+    examples.platform.archistrate.dev/name: 00-smoke
+data:
+  message: hello from archistrate-workloads

@@ -1,0 +1,9 @@
+# Negative check (verify.sh): the examples AppProject must refuse this namespaced
+# kind, because RBAC is not in its namespaceResourceWhitelist.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ex-00-smoke-forbidden
+  labels:
+    examples.platform.archistrate.dev/name: 00-smoke
+rules: []
