@@ -1,0 +1,16 @@
+{
+  "producer_id": "spark-bars",
+  "security_id": "EXGB7KQ2MZ4N",
+  "window_start": "2026-01-05T14:31:00.000000Z",
+  "window_end": "2026-01-05T14:32:00.000000Z",
+  "open": 123.41,
+  "high": 123.58,
+  "low": 123.37,
+  "close": 123.5,
+  "volume": 4200,
+  "vwap": 123.47619047619048,
+  "trade_count": 14,
+  "ticker": "QBRT",
+  "sim_date": "2026-01-05",
+  "ingest_time": "2026-12-20T18:02:20.104000Z"
+}

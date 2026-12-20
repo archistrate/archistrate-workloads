@@ -1,0 +1,13 @@
+{
+  "producer_id": "spark-bars",
+  "security_id": "EXGB7KQ2MZ4N",
+  "window_start": "2026-01-05T14:31:00.000000Z",
+  "window_end": "2026-01-05T14:32:00.000000Z",
+  "open": 0.5,
+  "high": 0.5001,
+  "low": 0.4999,
+  "close": 0.5,
+  "volume": 100,
+  "vwap": 0.5,
+  "trade_count": 1
+}

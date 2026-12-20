@@ -1,0 +1,24 @@
+{
+  "component": "market-sim",
+  "kind": "spec",
+  "generation": 3,
+  "updated_at": "2026-12-20T18:00:00.000000Z",
+  "updated_by": "deploy.sh",
+  "spec": {
+    "running": true,
+    "universe": 100,
+    "speed": 10.0,
+    "rate": 200.0,
+    "seed": 42,
+    "delivery": "idempotent",
+    "linger_ms": 500,
+    "partitioner": "murmur2_random",
+    "key_mode": "security_id",
+    "skew": {"mode": "hot-key", "hot_share": 0.3},
+    "late_pct": 0.0,
+    "late_max_s": 120,
+    "ooo_pct": 0.0,
+    "poison_pct": 0.0,
+    "trade_share": 0.25
+  }
+}

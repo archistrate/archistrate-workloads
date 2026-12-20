@@ -1,0 +1,14 @@
+{
+  "component": "market-sim",
+  "instance": "market-sim-0",
+  "updated_at": "2026-12-20T18:06:00.000000Z",
+  "kind": "run",
+  "run_id": "g6-20261220",
+  "target": "ex11.scratch.g6",
+  "count": 100000,
+  "published": 100000,
+  "delivered": 100000,
+  "phase": "done",
+  "started_at": "2026-12-20T18:05:01.000000Z",
+  "finished_at": "2026-12-20T18:05:09.500000Z"
+}

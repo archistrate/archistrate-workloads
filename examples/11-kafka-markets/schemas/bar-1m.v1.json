@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/bar-1m.v1.json",
+  "title": "ex11 one-minute bar v1",
+  "description": "OHLCV + VWAP over a one-minute event-time window (topic ex11.markets.bars.1m.v1, key security_id; Spark output, K.5). OHLC are exact 4-decimal prices; VWAP is a double. Consumers ignore unknown fields.",
+  "type": "object",
+  "required": ["producer_id", "security_id", "window_start", "window_end",
+               "open", "high", "low", "close", "volume", "vwap", "trade_count"],
+  "properties": {
+    "producer_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "security_id": {"type": "string", "pattern": "^[A-Z0-9]{12}$"},
+    "ticker": {"type": "string", "pattern": "^[A-Z]{1,5}$"},
+    "sim_date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "window_start": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "window_end": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "ingest_time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "open": {"$ref": "#/$defs/price"},
+    "high": {"$ref": "#/$defs/price"},
+    "low": {"$ref": "#/$defs/price"},
+    "close": {"$ref": "#/$defs/price"},
+    "volume": {"type": "integer", "minimum": 0},
+    "vwap": {"type": "number", "exclusiveMinimum": 0},
+    "trade_count": {"type": "integer", "minimum": 1}
+  },
+  "$defs": {
+    "price": {"type": "number", "exclusiveMinimum": 0, "maximum": 100000000000000, "multipleOf": 0.0001}
+  }
+}

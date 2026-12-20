@@ -1,0 +1,15 @@
+# Images built from this example (docs/adr/0002-workload-images.md).
+# tag = inputs-<sha256 of the Git tree hashes of `inputs`>[:12]; the manifests pin
+# the digest (scripts/images/pin.sh examples/11-kafka-markets).
+images:
+  - name: services
+    repository: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
+    context: .
+    dockerfile: examples/11-kafka-markets/services.Dockerfile
+    inputs:
+      - Cargo.toml
+      - Cargo.lock
+      - examples/11-kafka-markets/crates
+      - examples/11-kafka-markets/schemas
+      - examples/11-kafka-markets/scripts/third-party-notices.sh
+      - examples/11-kafka-markets/services.Dockerfile

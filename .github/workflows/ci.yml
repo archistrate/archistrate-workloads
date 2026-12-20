@@ -3,7 +3,9 @@
 #
 # Every job runs on every PR (they're cheap), so no required check is ever
 # skipped by a path filter. The Rust job is a no-op until a root Cargo.toml
-# exists. `ci-ok` aggregates: a failed or cancelled job fails the gate.
+# exists. The images job checks that manifests pin each workload image to the
+# digest of its current inputs tag (docs/adr/0002-workload-images.md).
+# `ci-ok` aggregates: a failed or cancelled job fails the gate.
 # Ruleset: .github/rulesets/main.json
 # ---------------------------------------------------------------------------
 name: ci
@@ -24,6 +26,8 @@ env:
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
   YAMLLINT_VERSION: 1.38.0
+  CARGO_DENY_VERSION: 0.22.3
+  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
 
 jobs:
   lint:
@@ -56,15 +60,45 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: cargo fmt + clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: rust-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: cargo fmt + clippy + test
         run: |
           if [[ ! -f Cargo.toml ]]; then echo "No Cargo workspace yet; skipping."; exit 0; fi
           rustup component add rustfmt clippy
           cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+      - name: cargo deny (licenses, sources)
+        run: |
+          if [[ ! -f Cargo.toml ]]; then exit 0; fi
+          set -euo pipefail
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSLo /tmp/cargo-deny.tgz \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tgz" | sha256sum -c -
+          tar -xzf /tmp/cargo-deny.tgz -C /tmp
+          "/tmp/${name}/cargo-deny" check licenses sources
+
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Images pinned to their inputs
+        run: scripts/images/check.sh
 
   ci-ok:
-    needs: [lint, render, rust]
+    needs: [lint, render, rust, images]
     if: always()
     runs-on: ubuntu-latest
     steps:

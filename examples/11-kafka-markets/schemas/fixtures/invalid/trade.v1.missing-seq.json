@@ -1,0 +1,13 @@
+{
+  "producer_id": "market-sim-0",
+  "sim_date": "2026-01-05",
+  "event_time": "2026-01-05T14:31:07.250000Z",
+  "ingest_time": "2026-12-20T18:02:11.734512Z",
+  "event_id": "market-sim-0:trade:EXGB7KQ2MZ4N:2026-01-05:17",
+  "security_id": "EXGB7KQ2MZ4N",
+  "ticker": "QBRT",
+  "price": 123.45,
+  "size": 300,
+  "side": "B",
+  "venue": "XNAS"
+}

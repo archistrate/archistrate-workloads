@@ -1,0 +1,11 @@
+{
+  "component": "market-sim",
+  "instance": "market-sim-0",
+  "at": "2026-12-20T18:00:00.500000Z",
+  "kind": "Day Started",
+  "sim_time": "2026-01-05T14:30:00.000000Z",
+  "details": {
+    "universe": 100,
+    "config_hash": "3f9a0c1d2e4b5a69"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "component": "market-sim",
+  "kind": "run",
+  "generation": 1,
+  "updated_at": "2026-12-20T18:05:00.000000Z",
+  "updated_by": "experiments/G6.sh",
+  "spec": {
+    "target": "ex11.scratch.g6",
+    "seed": 7,
+    "pace": "max",
+    "key_mode": "security_id",
+    "delivery": "idempotent"
+  }
+}

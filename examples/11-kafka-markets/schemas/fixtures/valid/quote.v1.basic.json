@@ -1,0 +1,14 @@
+{
+  "producer_id": "market-sim-0",
+  "seq": 42,
+  "sim_date": "2026-01-05",
+  "event_time": "2026-01-05T14:31:07.250001Z",
+  "ingest_time": "2026-12-20T18:02:11.734530Z",
+  "event_id": "market-sim-0:quote:EXGB7KQ2MZ4N:2026-01-05:42",
+  "security_id": "EXGB7KQ2MZ4N",
+  "ticker": "QBRT",
+  "bid_px": 123.43,
+  "bid_sz": 500,
+  "ask_px": 123.45,
+  "ask_sz": 200
+}

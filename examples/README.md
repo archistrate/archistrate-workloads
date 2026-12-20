@@ -11,6 +11,7 @@ Applications.
 |---|---|---|
 | [00-smoke](00-smoke/) | The harness itself: Argo CD syncs an example from this repo under the restricted `examples` AppProject, and the project refuses other namespaces, cluster-scoped kinds and kinds outside its whitelist | Argo CD AppProject (platform `environments/kind/bootstrap/values.yaml`) |
 | [01-hello-agent](01-hello-agent/) | A declarative kagent Agent that Argo CD syncs into its own namespace, runs as Substrate actors there, answers a throwaway Keycloak user, and tears down to zero actors, templates and tags | user → kagent controller (`kagent-users`); platform ADR 0008 |
+| [11-kafka-markets](11-kafka-markets/) | A Kafka streaming lab (platform Phase K). K.1: a deterministic market-data generator produces into Kafka as its own identity from a platform-admitted application namespace; keys land where Java's partitioner puts them; the brokers refuse writes outside each identity's ACLs and clients without a valid token; teardown removes topics, ACLs, Keycloak clients and the RustFS bucket | Kafka OAUTHBEARER + `KafkaUser` ACLs (platform AUTH.md §4.1, §4.7); platform ADR 0010 |
 
 ## Run one
 
@@ -49,11 +50,17 @@ Rules:
 * The `examples` AppProject (platform-owned) allows only this repo as a source and `ex-*` namespaces as destinations;
   no cluster-scoped kinds; an explicit namespaced whitelist: ConfigMap, Secret, Service, ServiceAccount, Deployment,
   Job, NetworkPolicy, HTTPRoute, GRPCRoute, AgentgatewayBackend, AgentgatewayPolicy, kagent Harness, Agent,
-  ModelConfig, RemoteMCPServer, EgressPolicy, Substrate WorkerPool, ExternalSecret.
+  ModelConfig, RemoteMCPServer, EgressPolicy, Substrate WorkerPool, ExternalSecret, StatefulSet, SecretStore,
+  PodMonitor.
 * Everything else is applied **imperatively** with your admin credentials by `deploy.sh` and removed by `teardown.sh`:
   the namespace and Argo CD's Role in it, `KeycloakOIDCClient`s in `keycloak` (plus [`_lib/keycloak.sh`](_lib/keycloak.sh)
   for roles, service-account grants and throwaway users), `KafkaTopic`/`KafkaUser` in `kafka`, and Agent Registry
-  entries ([`_lib/registry.sh`](_lib/registry.sh)).
+  entries ([`_lib/registry.sh`](_lib/registry.sh)). RustFS buckets and policies are created and deleted by
+  [`_lib/rustfs.sh`](_lib/rustfs.sh), because the platform's `grants.txt` is additive-only.
+* **Data examples run in platform-owned application namespaces** (platform ADR 0010): the platform lists the
+  namespace in each data tier it uses (Kafka listener peer and CA reader, RustFS allow-list and web identity,
+  Polaris, Spark). Kafka clients run as their own Keycloak client and `KafkaUser`
+  ([`_lib/kafka.sh`](_lib/kafka.sh) runs them as Jobs for checks and cleanup).
 * **Agent examples run in platform-owned agent namespaces** (platform ADR 0008). kagent watches only the namespaces
   the platform lists, so the kagent tier creates `ex-<NN-name>` for each agent example (with a Substrate credential
   grant for the shared model); `deploy.sh` adds only Argo CD's Role and never deletes the namespace. The example's

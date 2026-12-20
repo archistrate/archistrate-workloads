@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/lab-event.v1.json",
+  "title": "ex11 lab timeline event v1",
+  "description": "One entry of the lab timeline (topic ex11.lab.events.v1, key <component>/<instance>): starts, stops, crashes, spec changes, day boundaries, rebalances, commits, processed offset ranges, producer errors and run progress. Experiments read it as evidence. Consumers ignore unknown fields and kinds.",
+  "type": "object",
+  "required": ["component", "instance", "at", "kind"],
+  "properties": {
+    "component": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "instance": {"type": "string", "minLength": 1, "maxLength": 128},
+    "at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$", "description": "Wall clock."},
+    "kind": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$",
+             "description": "Known kinds: started, stopped, spec-applied, day-started, day-ended, run-started, run-progress, run-finished, producer-error (K.1); revoked, assigned, committed, processed, paused, resumed, crashed (K.4)."},
+    "sim_time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "details": {"type": "object"}
+  }
+}

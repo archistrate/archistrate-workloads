@@ -1,0 +1,20 @@
+{
+  "at": "2026-12-20T18:10:00.000000Z",
+  "sub": "0b1c2d3e-0000-4000-8000-000000000001",
+  "username": "ex-11-kafka-markets-admin",
+  "roles": [
+    "kafka-admin"
+  ],
+  "action": "delete-records",
+  "target": "topic/ex11.scratch.g6/partition/0",
+  "parameters": {
+    "before_offset": 5000
+  },
+  "before": {
+    "log_start_offset": 0
+  },
+  "after": {
+    "log_start_offset": 5000
+  },
+  "result": "maybe"
+}
