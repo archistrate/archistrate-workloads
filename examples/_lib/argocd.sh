@@ -107,7 +107,7 @@ metadata:
   labels:
     $EX_NAME_LABEL: "$EX_NAME"
   finalizers:
-    - resources-finalizer.argocd.argoproj.io
+    - resources-finalizer.argocd.argoproj.io/foreground
 spec:
   project: $EX_ARGOCD_PROJECT
   source:

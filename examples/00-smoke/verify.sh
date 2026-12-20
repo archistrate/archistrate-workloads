@@ -24,8 +24,10 @@ app_synced() {
 configmap_delivered() {
   [[ "$(kubectl -n "$EX_NAMESPACE" get configmap smoke -o jsonpath='{.data.message}')" == "hello from archistrate-workloads" ]]
 }
+# Argo CD 3 tracks resources by annotation: <app>:<group>/<kind>:<namespace>/<name>.
 configmap_tracked() {
-  [[ "$(kubectl -n "$EX_NAMESPACE" get configmap smoke -o jsonpath='{.metadata.labels.argocd\.argoproj\.io/instance}')" == "$EX_APP" ]]
+  [[ "$(kubectl -n "$EX_NAMESPACE" get configmap smoke -o jsonpath='{.metadata.annotations.argocd\.argoproj\.io/tracking-id}')" \
+     == "$EX_APP:/ConfigMap:$EX_NAMESPACE/smoke" ]]
 }
 nothing_forbidden_created() {
   ! kubectl get clusterrole ex-00-smoke-forbidden >/dev/null 2>&1 \
