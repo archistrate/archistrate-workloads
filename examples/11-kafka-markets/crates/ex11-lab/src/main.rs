@@ -198,7 +198,7 @@ async fn run(cmd: Cmd) -> Result<bool> {
             by,
             delete,
         } => control(&env, &component, key, &spec, &by, delete).await,
-        Cmd::List { prefix } => list(&env, &prefix).map(|_| true),
+        Cmd::List { prefix } => list(&env, &prefix, true).map(|_| true),
         Cmd::Cleanup { groups, topics } => cleanup(&env, &groups, &topics).await,
     }
 }
@@ -593,7 +593,7 @@ async fn control(
     }
 }
 
-fn list(env: &KafkaEnv, prefix: &str) -> Result<(Vec<String>, Vec<String>)> {
+fn list(env: &KafkaEnv, prefix: &str, print: bool) -> Result<(Vec<String>, Vec<String>)> {
     let (c, _) = consumer(env)?;
     let md = c.fetch_metadata(None, TIMEOUT)?;
     let topics: Vec<String> = md
@@ -609,14 +609,16 @@ fn list(env: &KafkaEnv, prefix: &str) -> Result<(Vec<String>, Vec<String>)> {
         .map(|g| g.name().to_owned())
         .filter(|n| n.starts_with(prefix))
         .collect();
-    topics.iter().for_each(|t| println!("topic {t}"));
-    groups.iter().for_each(|g| println!("group {g}"));
+    if print {
+        topics.iter().for_each(|t| println!("topic {t}"));
+        groups.iter().for_each(|g| println!("group {g}"));
+    }
     Ok((topics, groups))
 }
 
 async fn cleanup(env: &KafkaEnv, group_prefix: &str, topic_prefix: &str) -> Result<bool> {
-    let (topics, _) = list(env, topic_prefix)?;
-    let (_, groups) = list(env, group_prefix)?;
+    let (topics, _) = list(env, topic_prefix, false)?;
+    let (_, groups) = list(env, group_prefix, false)?;
     let admin: AdminClient<DefaultClientContext> = env.base()?.create().context("admin client")?;
     let opts = AdminOptions::new().operation_timeout(Some(TIMEOUT));
     let mut ok = true;
