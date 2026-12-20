@@ -28,7 +28,9 @@ EX_USER_SECRET="$AGENT-user"
 
 # user_password: the stored password, empty if the Secret is absent.
 user_password() {
-  kubectl -n "$EX_NAMESPACE" get secret "$EX_USER_SECRET" -o jsonpath='{.data.password}' 2>/dev/null | base64 -d
+  local encoded
+  encoded="$(kubectl -n "$EX_NAMESPACE" get secret "$EX_USER_SECRET" -o jsonpath='{.data.password}' 2>/dev/null || true)"
+  [[ -z "$encoded" ]] || base64 -d <<<"$encoded"
 }
 
 new_password() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }

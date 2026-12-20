@@ -76,15 +76,17 @@ atespace stay: the platform owns them.
   ok   Agent ex-01-hello-agent/hello-agent is Ready (golden snapshot taken)
   ok   a worker pod runs in ex-01-hello-agent
 ==> Signing in ex-01-hello-agent via the kagent client (https://iam.kind.archistrate.dev/realms/platform)
-==> Port-forwarding kagent-system/kagent-controller:8083 -> 127.0.0.1:31337
+==> Port-forwarding kagent-system/kagent-controller:8083 -> 127.0.0.1:26995
 ==> Sent to ex-01-hello-agent/hello-agent; waiting for the reply (up to 300s, often 1-3 min)...
-==> Reply after 9s
+==> Reply after 2s
     [ex-01-hello-agent -> ex-01-hello-agent/hello-agent] TASK_STATE_COMPLETED
-    Hello, and welcome to the Archistrate platform!
+    Hello, nice to meet you!
   ok   ex-01-hello-agent (kagent-users) gets a reply from ex-01-hello-agent/hello-agent
   ok   Substrate actor template hello-agent-* exists in atespace ex-01-hello-agent
   ok   Substrate golden tag of hello-agent exists in atespace ex-01-hello-agent
-    session 0193f1d2-... -> actor session-0193f1d2-...
+==> Signing in ex-01-hello-agent via the kagent client (https://iam.kind.archistrate.dev/realms/platform)
+==> Port-forwarding kagent-system/kagent-controller:8083 -> 127.0.0.1:34777
+    session 01a291bd-238e-775f-9fab-c516307e987b -> actor session-01a291bd-238e-775f-9fab-c516307e987b
   ok   the user's session runs as a Substrate actor in atespace ex-01-hello-agent
 ==> Negative checks (the controller must refuse calls without a user token)
     POST /agents/ex-01-hello-agent/hello-agent without a token: HTTP 401
@@ -94,4 +96,18 @@ atespace stay: the platform owns them.
 ==> All checks passed.
 ```
 
-`teardown.sh` ends with `ok   zero leftovers`.
+`teardown.sh` (15 s in this run; kagent's GC sweeps once a minute, so it can take a minute or two):
+
+```text
+==> Deleting ex-01-hello-agent's kagent sessions
+- 01a291bd-238e-775f-9fab-c516307e987b (ex-01-hello-agent/hello-agent)
+==> No sessions left for ex-01-hello-agent
+==> Deleting Application ex-01-hello-agent (cascade, up to 300s)
+  ok   Application ex-01-hello-agent deleted
+==> Deleting prereqs: examples/01-hello-agent/prereq/
+  ok   Keycloak user ex-01-hello-agent deleted
+  ok   Secret ex-01-hello-agent/hello-agent-user deleted
+==> Waiting for kagent's GC to delete hello-agent's Substrate objects and the worker pod (up to 300s)
+==> Checking for leftovers (examples.platform.archistrate.dev/name=01-hello-agent)
+  ok   zero leftovers
+```
