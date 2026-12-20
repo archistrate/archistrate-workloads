@@ -29,8 +29,10 @@ Each `examples/<NN-name>/` has `deploy.sh`, `verify.sh`, `teardown.sh`, `README.
 | `config.sh` | settings (label domain, repo URL, revision, allowed contexts), logging, `ex_init` |
 | `guard.sh` | `ex_guard`: refuse unless the kube context is an allow-listed kind cluster |
 | `argocd.sh` | repo credential, `ex_app_apply` / `ex_app_wait` / `ex_app_delete` |
-| `keycloak.sh` | kcadm in the Keycloak pod, realm roles, service-account grants, the platform's realm sync |
+| `keycloak.sh` | kcadm in the Keycloak pod, realm roles, service-account grants, throwaway users, the platform's realm sync |
 | `registry.sh` | Agent Registry `/v0/apply` and delete, leftover check |
+| `kagent.sh` | invoke an Agent and list/delete sessions as a user (platform `scripts/kagent/`), unauthenticated probe |
+| `substrate.sh` | read-only `kubectl ate` as `substrate-admin` (short-lived token); an Agent's actors, templates and tags |
 | `leftovers.sh` | `ex_leftovers`: no labelled object may survive teardown |
 
 Rules: namespaces are `ex-<NN-name>`; every object carries the label `examples.platform.archistrate.dev/name=<NN-name>`

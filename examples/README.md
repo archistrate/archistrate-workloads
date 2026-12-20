@@ -10,6 +10,7 @@ Applications.
 | Example | Proves | Layer |
 |---|---|---|
 | [00-smoke](00-smoke/) | The harness itself: Argo CD syncs an example from this repo under the restricted `examples` AppProject, and the project refuses other namespaces, cluster-scoped kinds and kinds outside its whitelist | Argo CD AppProject (platform `environments/kind/bootstrap/values.yaml`) |
+| [01-hello-agent](01-hello-agent/) | A declarative kagent Agent that Argo CD syncs into its own namespace, runs as Substrate actors there, answers a throwaway Keycloak user, and tears down to zero actors, templates and tags | user → kagent controller (`kagent-users`); platform ADR 0008 |
 
 ## Run one
 
@@ -47,15 +48,20 @@ Rules:
 
 * The `examples` AppProject (platform-owned) allows only this repo as a source and `ex-*` namespaces as destinations;
   no cluster-scoped kinds; an explicit namespaced whitelist: ConfigMap, Secret, Service, ServiceAccount, Deployment,
-  Job, NetworkPolicy, HTTPRoute, GRPCRoute, AgentgatewayBackend, AgentgatewayPolicy, kagent Agent, ModelConfig,
-  RemoteMCPServer, EgressPolicy, ExternalSecret.
+  Job, NetworkPolicy, HTTPRoute, GRPCRoute, AgentgatewayBackend, AgentgatewayPolicy, kagent Harness, Agent,
+  ModelConfig, RemoteMCPServer, EgressPolicy, Substrate WorkerPool, ExternalSecret.
 * Everything else is applied **imperatively** with your admin credentials by `deploy.sh` and removed by `teardown.sh`:
   the namespace and Argo CD's Role in it, `KeycloakOIDCClient`s in `keycloak` (plus [`_lib/keycloak.sh`](_lib/keycloak.sh)
-  for roles and service-account grants), `KafkaTopic`/`KafkaUser` in `kafka`, and Agent Registry entries
-  ([`_lib/registry.sh`](_lib/registry.sh)).
-* **kagent Agents can't run in `ex-*` namespaces yet.** The controller watches only `kagent` and `kagent-system`, and an
-  Agent's Harness and WorkerPool must be in its own namespace. Until platform Step 1.4b fixes this, agent examples put
-  their Agents in `kagent` with an `ex-<NN>-` name prefix (and the example label), applied by `deploy.sh`.
+  for roles, service-account grants and throwaway users), `KafkaTopic`/`KafkaUser` in `kafka`, and Agent Registry
+  entries ([`_lib/registry.sh`](_lib/registry.sh)).
+* **Agent examples run in platform-owned agent namespaces** (platform ADR 0008). kagent watches only the namespaces
+  the platform lists, so the kagent tier creates `ex-<NN-name>` for each agent example (with a Substrate credential
+  grant for the shared model); `deploy.sh` adds only Argo CD's Role and never deletes the namespace. The example's
+  Application owns its runtime: Harness, WorkerPool, worker ServiceAccount and Agents (Agent → Harness → WorkerPool
+  references are namespace-local). Their `teardown.sh` deletes the caller's kagent sessions **first** (only their
+  creator can, and a session pins the Agent's Substrate actor template and tag), and the leftover check includes the
+  Agent's Substrate objects ([`_lib/substrate.sh`](_lib/substrate.sh), [`_lib/kagent.sh`](_lib/kagent.sh)).
+  Registering a new agent namespace is a platform PR (kagent README §3).
 * HTTPRoutes in `ex-*` can attach to both the edge `archistrate-gateway` and the `agentgateway` Gateway
   (`allowedRoutes: All`).
 
