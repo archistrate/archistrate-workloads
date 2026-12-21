@@ -403,6 +403,21 @@ replica sizes and partition rates come from Prometheus (P8). Two things the lab 
 * Browsing defaults to `read_committed` (the lab has transactional producers); `isolation=uncommitted` shows open
   and aborted transactions' records.
 
+**Admin actions (K.3a, found in the build).**
+* Kafka's AlterConfigs (the API rust-rdkafka wraps; IncrementalAlterConfigs isn't) **replaces** every dynamic
+  config of the resource. Sending only the changed key would silently drop the topic's other overrides
+  (`segment.bytes`, `retention.bytes`, `compression.type`), so the BFF sends the current overrides with the change
+  merged in, and `verify.sh` checks that they survive.
+* librdkafka's `allow.auto.create.topics` defaults to **true for producers** (false for consumers). The BFF's
+  producer, after writing to a scratch topic, refreshed that topic's metadata and the broker (with
+  `auto.create.topics.enable` at its default, true) **recreated the topic 4 min 16 s after the console deleted
+  it**, with 1 partition and no overrides, so `retention.bytes=-1`, outside the scratch budget. The BFF's identity
+  holds `Create` on `ex11.scratch.`. Every ex11 producer now sets it to false (workloads ADR 0003, decision 6).
+* A reset is refused by the BFF (409, naming the members) while the group has members. The coordinator would refuse
+  an outside commit to a live generation anyway, and a member would overwrite the offsets at its next commit.
+* The audit topic is append-only for the console (DeleteRecords on it is refused by the BFF; the broker's
+  `Delete` ACL on `ex11.` would allow it).
+
 ### 5.1 Lab area
 
 A separate page (its own route and navigation entry). It is a form over the control topic (§6): it shows each

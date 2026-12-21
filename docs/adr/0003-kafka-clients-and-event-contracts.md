@@ -45,7 +45,10 @@ Facts that shape the client side (checked in K.0):
    `<scope>.<component>.<instance>`. Their ACLs are prefixed the same way.
 5. **Keys and partitioning.** The key is the entity's stable id. librdkafka producers set `partitioner=murmur2_random`,
    so every client agrees with Java's default partitioner. A custom partitioner is a documented exception.
-6. **Producer defaults.** `acks=all`, `enable.idempotence=true` (always explicit), `compression.type=zstd`.
+6. **Producer defaults.** `acks=all`, `enable.idempotence=true` (always explicit), `compression.type=zstd`,
+   `allow.auto.create.topics=false` (librdkafka's producer default is `true`: a producer that once wrote to a topic
+   refreshes its metadata, and if its identity holds `Create`, as the console does on scratch topics, the broker
+   recreates the topic after a delete, with broker defaults instead of its configs; found in K.3a).
    `linger.ms` is sized so that a partition batch holds about 8 or more records at the expected per-partition rate.
    Low-rate producers therefore linger for hundreds of milliseconds, not the 5 ms default (measured: ~414 B on disk
    per record in one-record batches, ~86 B in batches of 8, with CloudEvents headers). Topics set
