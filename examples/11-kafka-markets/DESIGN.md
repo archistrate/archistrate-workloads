@@ -22,7 +22,8 @@ build from.
 | K.3b | §5.1, §6 |
 | K.4a | §5.1, §6, §7.1, §7.2 |
 | K.4b | §5.1, §6, §7.5, §11.1 |
-| K.5 | §4.3, §5.1, §7.3, §7.4 |
+| K.5a | §4.3, §5.1, §7.3 (bars, settings) |
+| K.5b | §5.1, §7.3 (spread), §7.4 |
 | K.6a, K.6b | §7.5, §8 (shared cluster), §9 (P9), §11 |
 | K.7 | §3.2, §4.1, §7.6, §9 (P10), §11 (A3) |
 
@@ -348,7 +349,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | BFF: PromQL on Prometheus `:9090` (replica sizes, partition rates, the KRaft quorum; K.2b: lag history) | platform `monitoring` NetworkPolicy `prometheus-from-app-namespaces`, the `kafka-console` pod only (platform ADR 0010, monitoring row; P8) | Prometheus has no authorization, so the grant names one pod, not the namespace |
 | S3 `ex-11-kafka-markets`: lake-sink rw `raw/`; spark rw `checkpoints/` and ro `raw/`; kafka-console ro `*` | RustFS policies named `system:serviceaccount:ex-11-kafka-markets:<sa>` | `_lib/rustfs.sh` (K.1, root keys through an `rc` pod, like platforms/rustfs "Operations"). The opt-in and the network allow-list are platform PR P3 |
 | Iceberg namespace `ex11_markets` in catalog `lakehouse`, and nothing else (owner decision, 2026-12-20) | Polaris principal `service-account-ex-11-kafka-markets-spark`; principal role `ex-11-kafka-markets-writer`; catalog role on `lakehouse` with table and namespace privileges on `ex11_markets` only. Keycloak realm role `polaris-ex-11-kafka-markets-writer` (Polaris maps `polaris-*` to principal roles) on the client's service account, added to its tokens by a **client-level** scope mapping (not the shared `microprofile-jwt` scope) | `_lib/polaris.sh` (K.5, management API as root, pre-tenancy compromise). `ex_extra_leftovers` also checks `polaris-ex-11-kafka-markets-*` realm roles, outside `_lib/keycloak.sh`'s `ex-<NN-name>-*` naming. The network path is platform PR P7 |
-| BFF: read-only Iceberg snapshot view (Cluster area, K.5) | Polaris principal `service-account-ex-11-kafka-markets-console-bff` with a reader role on `ex11_markets` only (realm role `polaris-ex-11-kafka-markets-reader`, same mechanism) | `_lib/polaris.sh` (K.5) |
+| BFF: read-only Iceberg snapshot view (Cluster area, K.5a) | Polaris principal `service-account-ex-11-kafka-markets-console-bff` with a reader role on `ex11_markets` only (realm role `polaris-ex-11-kafka-markets-reader`, same mechanism) | `_lib/polaris.sh` (K.5) |
 
 ## 5. Console scope (K.2 observe, K.3 manage and Lab)
 
@@ -435,8 +436,8 @@ status.
 | **Publish N events** (a generator run, §3.1) | `count`, `target` topic (pick or create a scratch topic: name, partitions), `seed`, `pace`, `key_mode`, delivery settings; progress bar | one run per request | K.4 |
 | **Timeline** | The event timeline of every component, filterable by group and instance, with Lab actions marked | — | K.4 |
 | **Brokers (read-only)** | Leaders per broker, ISR, under-replicated partitions, quorum. Stopping a broker stays an experiment-script action (§11.1) | — | K.4 |
-| **Spark: bars stream** | Start / stop (creates or deletes the `SparkApplication`). `max_offsets_per_trigger`, trigger interval, watermark delay. Status: query progress, rows dropped by the watermark, state size | on the next start (the form offers "restart now") | K.5 |
-| **Spark: reconcile** | Run for a simulated date, then show the result (counts, mismatches, dropped-row explanation) | one run per request | K.5 |
+| **Spark: bars stream** | Start / stop (creates or deletes the `SparkApplication`). `max_offsets_per_trigger`, trigger interval, watermark delay. Status: query progress, rows dropped by the watermark, state size | on the next start (the form offers "restart now") | K.5a |
+| **Spark: reconcile** | Run for a simulated date, then show the result (counts, mismatches, dropped-row explanation) | one run per request | K.5b |
 | **Presets** | Apply a named set of values: `default`, `small-fast` (universe 22, speed 60), `burst` (rate × 10). K.6 adds one per experiment from LAB.md | as above, per field | K.3/K.6 |
 | **Reset** | Per component: tombstone the control record, back to the Git defaults | as above | K.3 |
 | **Platform (read-only)** | Cruise Control on/off, with the command that switches it (P9); Kafka Exporter and metrics status | — | K.3 |
@@ -595,7 +596,7 @@ status.
   fetches small (`max.partition.fetch.bytes` 128 KiB, `fetch.max.bytes` 1 MiB, the floor `message.max.bytes`
   allows): the same 740k-record replay peaks at 42 MB, at about 8k records/s. lake-sink got the same treatment.
 
-### 7.3 Spark Structured Streaming (PySpark, K.5)
+### 7.3 Spark Structured Streaming (PySpark, K.5a; the spread join in K.5b)
 
 * **Runtime.** Platform image `spark:4.0.4-1`. The jobs (`bars_stream.py`, `bars_batch.py`, `reconcile.py`) come
   from a ConfigMap mounted at `/opt/ex11/jobs`; `mainApplicationFile: local:///opt/ex11/jobs/…`. They build on the
@@ -624,7 +625,7 @@ status.
   Kafka Exporter shows no lag for `ex11.spark*`. The console takes Spark progress from the driver metrics instead.
   That's a lesson too.
 
-### 7.4 Batch reconciliation (K.5)
+### 7.4 Batch reconciliation (K.5b)
 
 `bars_batch.py` reads one simulated day of raw Parquet, de-duplicates on `event_id`, computes bars and compares them
 with `bars_1m`:
@@ -907,19 +908,19 @@ in six stages, and the script does stages 2–5:
 | D5 | Delivery | A sink killed mid-batch leaves no gaps and no overlapping objects; wall-clock rotation (negative control) overlaps | kill the sink; `--rotate-wall-clock` | object list, auditor vs lake | 7, 9 | K.4 |
 | D6 | Delivery | With `crash_after` mid-batch: committing `before` processing loses the in-flight records, `after` reprocesses them, `transactional` does neither for `read_committed` readers of the output | lab consumer `commit`, `crash_after` | processed ranges vs committed offsets; audit of the output | 4, 7, 8 | K.6 |
 | R1 | Replay | Rebuilding from a timestamp reproduces the window: the sink's group reset in the console (into a new prefix), and Spark's `startingOffsetsByTimestamp` (into a new Iceberg table) | timestamp | object and row-level diffs | 4, 12 | K.6 |
-| R2 | Replay | A restart with its checkpoint has no dup rows; without it, `latest` leaves a gap and `earliest` duplicates | delete the checkpoint | Iceberg counts | 14 | K.5 |
+| R2 | Replay | A restart with its checkpoint has no dup rows; without it, `latest` leaves a gap and `earliest` duplicates | delete the checkpoint | Iceberg counts | 14 | K.5a |
 | R3 | Replay | Re-running a seed and date reproduces the day (content hash without `ingest_time`) | backfill into `ex11.scratch.replay` | hash compare | 8 | K.6 |
 | R4 | Replay | `DeleteRecords` and retention move the log start; resetting before it hits `OFFSET_OUT_OF_RANGE` → `auto.offset.reset` | console delete-records | log start offset, consumer logs | 4, 6 | K.3 |
 | B1 | Backpressure | A 10× burst grows lag, which drains at (consumer − producer) throughput | `rate` × 10 for 2 min | lag over time | 4 | K.6 |
 | B2 | Backpressure | A producer byte-rate quota throttles without errors | `KafkaUser.spec.quotas` | `throttle_time`, produce latency | 3 | K.6 |
 | B3 | Backpressure | A small producer buffer under a quota blocks, then fails with `QUEUE_FULL`; block vs drop policy | `queue.buffering.max.kbytes`, policy | generator counters | 3 | K.6 |
 | B4 | Backpressure | Pausing the sink grows lag; resuming drains it | upload delay, queue size | lag, `pause` count | 4 | K.4 |
-| B5 | Backpressure | `maxOffsetsPerTrigger` bounds the batch size and keeps batch duration under the trigger | Spark option | query progress | 14 | K.5 |
+| B5 | Backpressure | `maxOffsetsPerTrigger` bounds the batch size and keeps batch duration under the trigger | Spark option | query progress | 14 | K.5a |
 | B6 | Backpressure | `linger.ms` 0 → 1000 ms fills batches: on-disk bytes per event fall from ~414 to ~61 (with headers) while end-to-end latency rises by about the linger | `linger_ms` (control topic) | `DescribeLogDirs` growth ÷ records, auditor latency | 3 | K.6 |
 | B7 | Backpressure | A consumer slower than `max.poll.interval.ms` is evicted, its partitions move, and it rejoins: a rebalance loop with duplicates. Raising the interval or lowering `max.poll.records` ends it | `processing_delay_ms`, `max_poll_interval_ms` | rebalances per minute on the timeline, duplicates | 4 | K.6 |
-| S1 | State | Watermarks drop events later than the watermark; reconciliation differs by exactly that many rows | `late_pct`, watermark | `numRowsDroppedByWatermark`, reconciler | 14 | K.5 |
+| S1 | State | Watermarks drop events later than the watermark; reconciliation differs by exactly that many rows | `late_pct`, watermark | `numRowsDroppedByWatermark`, reconciler | 14 | K.5b |
 | S2 | State | State size grows with the watermark delay and is bounded by TTL | watermark, TTL | state metrics | 14 | K.6 |
-| S3 | State | A driver killed mid-batch recovers from the checkpoint with no duplicate Iceberg rows | delete the driver pod | Iceberg counts | 14 | K.5 |
+| S3 | State | A driver killed mid-batch recovers from the checkpoint with no duplicate Iceberg rows | delete the driver pod | Iceberg counts | 14 | K.5a |
 | S4 | State | Compaction keeps the latest value per key; tombstones delete; the active segment is never compacted | instruments churn, `segment.ms` | segment listing, read from start | 6 | K.6 |
 | G1 | Partitions | A hot key concentrates lag on one partition; a sector partitioner spreads it differently | `skew`, `partitioner` | per-partition rate and lag | 3, 4 | K.6 |
 | G2 | Partitions | Adding partitions mid-stream moves keys and breaks per-key order across the change | patch `KafkaTopic.spec.partitions` | auditor reordering | 3, 4 | K.6 |
