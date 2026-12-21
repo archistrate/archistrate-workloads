@@ -1,5 +1,6 @@
 import type { GroupDetail, GroupSummary, Point } from "./api.ts";
 import { AclTable } from "./acls.tsx";
+import { ResetOffsets } from "./admin.tsx";
 import { Badge, Status } from "./components.tsx";
 import { num } from "./format.ts";
 import { useApi } from "./hooks.ts";
@@ -239,6 +240,12 @@ export function Group({ id }: { id: string }) {
                 ))}
               </tbody>
             </table>
+
+            <ResetOffsets
+              id={d.id}
+              topics={[...new Set(g.partitions.map((p) => p.topic))]}
+              onDone={state.reload}
+            />
 
             <h2>Members</h2>
             {d.members.length === 0 ? (

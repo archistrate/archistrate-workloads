@@ -1,4 +1,4 @@
-//! Consumer groups for the console (DESIGN §5, K.2b): the `ex11-common` admin
+//! Consumer groups for the console (DESIGN §5, K.2b; offset resets K.3a): the `ex11-common` admin
 //! calls on a blocking thread, limited to `ex11.*` groups. The broker filters by
 //! the BFF's ACLs (`Describe` on groups `ex11.`); the BFF filters on the prefix too.
 
@@ -28,5 +28,19 @@ impl Kafka {
         }
         let (admin, group) = (self.admin.clone(), group.to_owned());
         tokio::task::spawn_blocking(move || groups::committed(admin.inner(), &group)).await?
+    }
+
+    /// Commit `(topic, partition, offset)`s for an `ex11.*` group (offset resets, K.3a).
+    pub async fn alter_offsets(
+        &self,
+        group: &str,
+        offsets: Vec<(String, i32, i64)>,
+    ) -> Result<Vec<Committed>> {
+        if !group.starts_with(PREFIX) {
+            bail!("not an ex11 group: {group}");
+        }
+        let (admin, group) = (self.admin.clone(), group.to_owned());
+        tokio::task::spawn_blocking(move || groups::alter_offsets(admin.inner(), &group, &offsets))
+            .await?
     }
 }

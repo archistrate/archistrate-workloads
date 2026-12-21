@@ -151,7 +151,7 @@ impl KafkaEnv {
         Ok(c)
     }
 
-    /// A producer (workloads ADR 0003, decision 6: zstd, explicit idempotence,
+    /// A producer (workloads ADR 0003, decision 6: zstd, explicit idempotence, no topic auto-creation,
     /// Java-compatible `murmur2_random` partitioning, a linger sized for batches).
     pub fn producer(&self, p: &ProducerSettings) -> Result<ClientConfig> {
         if p.idempotence && p.acks != Acks::All {
@@ -165,7 +165,11 @@ impl KafkaEnv {
             )
             .set("compression.type", "zstd")
             .set("linger.ms", p.linger_ms.to_string())
-            .set("partitioner", "murmur2_random");
+            .set("partitioner", "murmur2_random")
+            // librdkafka producers default to true (consumers to false): a producer that
+            // once wrote to a topic refreshes its metadata and, where the identity has
+            // Create, the broker recreates the topic after a delete, without its configs.
+            .set("allow.auto.create.topics", "false");
         if let Some(id) = &p.transactional_id {
             c.set("transactional.id", id);
         }

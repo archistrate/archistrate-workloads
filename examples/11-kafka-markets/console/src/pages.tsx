@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AclTable } from "./acls.tsx";
+import { CreateTopic, TopicAdmin } from "./admin.tsx";
 import type { BrokerDetail, ClusterView, PartitionDetail, TopicDetail, TopicSummary } from "./api.ts";
 import { Badge, Configs, Status } from "./components.tsx";
 import { bytes, duration, num, retentionBytes } from "./format.ts";
@@ -216,6 +217,7 @@ export function Topics() {
               ))}
             </tbody>
           </table>
+          <CreateTopic onDone={state.reload} />
         </>
       )}
     </Status>
@@ -288,6 +290,7 @@ export function Topic({ name }: { name: string }) {
               ))}
             </tbody>
           </table>
+          <TopicAdmin t={t} onDone={state.reload} />
           <h2>Configuration</h2>
           <label>
             <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> show defaults

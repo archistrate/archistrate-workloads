@@ -1,5 +1,6 @@
 import type { User } from "./api.ts";
 import { Acls, Schema } from "./acls.tsx";
+import { AUDIT_TOPIC, MeContext } from "./admin.tsx";
 import { Status } from "./components.tsx";
 import { Group, Groups } from "./groups.tsx";
 import { useApi } from "./hooks.ts";
@@ -43,6 +44,9 @@ export function App() {
           {sub("topics", "Topics")}
           {sub("groups", "Groups")}
           {sub("acls", "ACLs")}
+          <a className="sub" href={href("topics", AUDIT_TOPIC, "messages")}>
+            Audit
+          </a>
           <a className={area === "lab" ? "active" : ""} href={href("lab")}>
             Lab
           </a>
@@ -57,7 +61,13 @@ export function App() {
         </span>
       </header>
       <main>
-        <Status state={me}>{() => <Page route={route} query={query} />}</Status>
+        <Status state={me}>
+          {(user) => (
+            <MeContext.Provider value={user}>
+              <Page route={route} query={query} />
+            </MeContext.Provider>
+          )}
+        </Status>
       </main>
     </>
   );

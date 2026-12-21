@@ -58,6 +58,18 @@ export function Acls() {
                 {u.name} {u.ready ? <Badge kind="ok">Ready</Badge> : <Badge kind="warn">not ready</Badge>}
               </h2>
               <AclTable entries={u.acls} showUser={false} />
+              <p className="small">
+                Quotas:{" "}
+                {u.quotas === null || Object.keys(u.quotas).length === 0 ? (
+                  <span className="muted">none (the client may use the brokers' full bandwidth)</span>
+                ) : (
+                  Object.entries(u.quotas).map(([k, v]) => (
+                    <span key={k} className="mono">
+                      {k}={v}{" "}
+                    </span>
+                  ))
+                )}
+              </p>
             </section>
           ))}
         </>

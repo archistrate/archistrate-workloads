@@ -46,3 +46,9 @@ label.field input, label.field select { margin: 0.1rem 0 0; }
 button { padding: 0.25rem 0.9rem; }
 svg.chart { background: #fff; border: 1px solid #e3e6eb; }
 svg.chart text { font-size: 10px; fill: #6b7385; }
+section.admin { border-left: 3px solid #f0b429; padding-left: 1rem; margin-top: 1.8rem; }
+section.admin h3 { font-size: 1rem; margin: 1.2rem 0 0.3rem; }
+button.danger:enabled { background: #a4161a; color: #fff; border: 1px solid #7d1013; }
+.outcome { margin: 0.4rem 0 0.8rem; font-size: 0.9rem; }
+.outcome.ok { color: #1b4332; }
+textarea { font-size: 0.85rem; }

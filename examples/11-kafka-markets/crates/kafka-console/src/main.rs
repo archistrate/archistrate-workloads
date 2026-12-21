@@ -12,10 +12,13 @@
 //! | `CONSOLE_KAFKA_NAMESPACE` / `CONSOLE_KAFKA_CLUSTER` | the Strimzi `Kafka` CR (default `kafka`/`kafka`) |
 //! | `CONSOLE_UI_DIR` | the built SPA (default `/usr/share/kafka-console/ui`) |
 //! | `CONSOLE_TAILS_PER_USER` | live tails a user may hold open (default 3) |
+//! | `CONSOLE_SCRATCH_BUDGET_MIB` | Σ partitions × retention.bytes of all scratch topics (default 64, at most 256) |
 //! | `EX11_HTTPS_EXTRA_CA` | `:`-separated PEM files also trusted for HTTPS (kind: the gateway CA) |
 //! | `EX11_KAFKA_*`, `EX11_OIDC_*` | the BFF's Kafka identity (`ex11_common::kafka`) |
 
+mod admin;
 mod api;
+mod audit;
 mod auth;
 mod browse;
 mod groups;
@@ -29,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, patch, post};
 use tower_http::services::{ServeDir, ServeFile};
 
 fn var(name: &str) -> Option<String> {
@@ -79,6 +82,15 @@ async fn main() -> Result<()> {
         Some(v) => v.parse().context("CONSOLE_TAILS_PER_USER")?,
         None => 3,
     };
+    let scratch_budget_mib = match var("CONSOLE_SCRATCH_BUDGET_MIB") {
+        Some(v) => v.parse().context("CONSOLE_SCRATCH_BUDGET_MIB")?,
+        None => admin::BUDGET_DEFAULT_MIB,
+    };
+    anyhow::ensure!(
+        (1..=admin::BUDGET_MAX_MIB).contains(&scratch_budget_mib),
+        "CONSOLE_SCRATCH_BUDGET_MIB must be 1..={}",
+        admin::BUDGET_MAX_MIB
+    );
     let shutting_down = Arc::new(AtomicBool::new(false));
     let state = Arc::new(api::AppState {
         verifier: auth::TokenVerifier::new(
@@ -94,6 +106,8 @@ async fn main() -> Result<()> {
         kafka_cluster: var("CONSOLE_KAFKA_CLUSTER").unwrap_or_else(|| "kafka".into()),
         tails: browse::TailLimits::new(tails_per_user),
         shutting_down: shutting_down.clone(),
+        auditor: audit::Auditor::new(audit::producer(&kafka_env)?),
+        scratch_budget: scratch_budget_mib << 20,
     });
     tracing::info!(
         principal = kafka_env.principal(),
@@ -126,14 +140,26 @@ async fn main() -> Result<()> {
         .route("/me", get(api::me))
         .route("/cluster", get(api::cluster))
         .route("/brokers/{id}", get(api::broker))
-        .route("/topics", get(api::topics))
-        .route("/topics/{name}", get(api::topic))
+        .route("/topics", get(api::topics).post(admin::create_topic))
+        .route(
+            "/topics/{name}",
+            get(api::topic).delete(admin::delete_topic),
+        )
+        .route("/topics/{name}/configs", patch(admin::alter_configs))
+        .route("/topics/{name}/partitions", post(admin::add_partitions))
         .route("/topics/{name}/partitions/{id}", get(api::partition))
+        .route("/topics/{name}/delete-records", post(admin::delete_records))
+        .route("/topics/{name}/produce", post(admin::produce))
         .route("/topics/{name}/messages", get(api::messages))
         // Its own prefix: the HTTPRoute gives it a longer timeout (manifests/httproute.yaml).
         .route("/tail/{name}", get(api::tail))
         .route("/groups", get(api::groups))
         .route("/groups/{id}", get(api::group))
+        .route(
+            "/groups/{id}/reset-offsets",
+            get(admin::reset_preview).post(admin::reset_offsets),
+        )
+        .route("/scratch", get(admin::scratch))
         .route("/schemas/{name}", get(api::schema))
         .route("/acls", get(api::acls))
         .fallback(|| async {

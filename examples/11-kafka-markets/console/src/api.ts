@@ -258,13 +258,46 @@ export interface AclEntry {
 
 export interface AclsView {
   super_users: string[];
-  users: { name: string; ready: boolean; acls: AclEntry[] }[];
+  users: { name: string; ready: boolean; acls: AclEntry[]; quotas: Record<string, number> | null }[];
 }
 
 export interface SchemaView {
   name: string;
   url: string;
   schema: unknown;
+}
+
+// ---- K.3a: admin actions
+
+export interface ScratchInfo {
+  prefix: string;
+  max_partitions: number;
+  replication_factor: number;
+  retention_bytes: { default: number; min: number; max: number };
+  segment_bytes: number;
+  editable: string[];
+  budget_bytes: number;
+  used_bytes: number;
+  topics: { name: string; partitions: number; retention_bytes: number }[];
+}
+
+export interface ResetRow {
+  partition: number;
+  committed: number | null;
+  log_start: number;
+  log_end: number;
+  to: number;
+  clamped: boolean;
+}
+
+export interface ResetPlan {
+  group: string;
+  topic: string;
+  state: string;
+  protocol: string;
+  members: string[];
+  empty: boolean;
+  partitions: ResetRow[];
 }
 
 export class ApiError extends Error {
@@ -281,6 +314,23 @@ export async function get<T>(path: string): Promise<T> {
     // The oauth2-proxy session expired: a reload signs in again.
     window.location.reload();
   }
+  if (!r.ok) throw await errorOf(r);
+  return (await r.json()) as T;
+}
+
+// The BFF refuses a change without this header (CSRF protection: a cross-site
+// request can't set it without a CORS preflight, which the BFF never grants).
+const CSRF = { "X-Requested-By": "kafka-console" };
+
+// POST/PATCH/DELETE a JSON body; the JSON answer, or an ApiError with the BFF's message.
+export async function send<T>(method: "POST" | "PATCH" | "DELETE", path: string, body: unknown): Promise<T> {
+  const r = await fetch(`/api${path}`, {
+    method,
+    headers: { Accept: "application/json", "Content-Type": "application/json", ...CSRF },
+    credentials: "same-origin",
+    body: JSON.stringify(body),
+  });
+  if (r.status === 401) window.location.reload();
   if (!r.ok) throw await errorOf(r);
   return (await r.json()) as T;
 }
