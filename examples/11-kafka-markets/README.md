@@ -6,6 +6,11 @@ data into Kafka **as its own least-privilege identity** from an application name
 brokers refuse every write outside an identity's ACLs and every client without a valid token. Teardown leaves zero
 leftovers: topics, ACLs, Keycloak clients, the RustFS bucket and policies included.
 
+**What it adds (K.2a):** a **Kafka console** at `https://kafka-lab.kind.archistrate.dev`. A Rust backend-for-frontend
+serves a React SPA behind oauth2-proxy; a `kafka-viewers` member walks cluster → topic → partition, and anyone
+without a Kafka role is refused. The BFF re-checks every API call's access token itself and reads Kafka as its own
+least-privilege identity, so the broker, not the UI, keeps the other applications' topics out of view.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
 console (K.2–K.3), the lake sink, auditor and lab consumers (K.4), Spark (K.5), the experiments (K.6) and ClickHouse
 (K.7).
@@ -35,6 +40,9 @@ flowchart LR
   LAB -- probes as each identity --> K
   SIM & LAB -. client credentials .-> KC
   LAB -. rc pod, root keys .-> S3
+  GW[kgateway<br/>kafka-lab.kind.archistrate.dev] --> OP[oauth2-proxy<br/>kafka-viewer / kafka-admin] --> CON[kafka-console<br/>BFF + SPA]
+  CON -- metadata, configs, watermarks --> K
+  CON -. sizes, rates, quorum .-> PROM[(Prometheus<br/>platform P8)]
 ```
 
 ## The generator
@@ -74,6 +82,33 @@ that is the `oauth` listener through kgateway (`kafka-oauth.kind.archistrate.dev
 (`kubectl -n ex-11-kafka-markets get secret kafka-client-market-sim`). Use `--instance` with another name, so its
 checkpoint doesn't collide with the in-cluster `market-sim-0`.
 
+## The console (K.2a)
+
+**Cluster** area, read-only (the **Lab** area arrives in K.3; messages, live tail and consumer groups in K.2b):
+* **Cluster:** id, Kafka and Strimzi versions, the **active controller** (the KRaft quorum leader), brokers with
+  leader and partition counts, and each node's view of the metadata quorum (state, leader, epoch, high watermark,
+  log end). Under KRaft, a metadata response names a random broker as "controller"; the page shows both.
+* **Topics:** the `ex11.*` topics the BFF's identity may describe, with partitions, RF, `min.insync.replicas`, health,
+  retention, records and size. A **GitOps** badge marks topics owned by a `KafkaTopic` (structure changes go to Git).
+* **Topic → partition:** leader, replicas, ISR, log start/end offsets, records/s and size per replica; the topic's
+  non-default configs and its `KafkaTopic`; a broker's configs.
+
+Kafka has no API for replica sizes or the quorum that librdkafka speaks, so those come from Prometheus (platform P8:
+Strimzi Metrics Reporter + Kafka Exporter). Its series carry the topic as `ex11_markets_trades_v1`: the reporter
+sanitizes `.` to `_`, which is why Kafka warns against topic names that differ only in those two characters.
+
+Sign in as a throwaway user (`deploy.sh` creates them; passwords in Secret `console-users`):
+
+```bash
+kubectl -n ex-11-kafka-markets get secret console-users -o jsonpath='{.data.viewer}' | base64 -d; echo
+# then open https://kafka-lab.kind.archistrate.dev as ex-11-kafka-markets-viewer
+```
+
+`ex-11-kafka-markets-admin` (`kafka-admins`) sees the same until K.3; `ex-11-kafka-markets-nobody` gets 403 from
+oauth2-proxy. Members of the platform groups `kafka-viewers`/`kafka-admins` (for example `platform-admin`) can sign in
+too. The UI builds with `cd console && npm ci && npm run build`; `npm run dev` proxies `/api` to a BFF on
+`localhost:8080`.
+
 ## Run it
 
 Prerequisites: the platform with platform ADR 0010's grants for this namespace (Kafka, Spark, RustFS, Polaris tiers),
@@ -89,7 +124,8 @@ examples/11-kafka-markets/teardown.sh
 `deploy.sh` generates the four Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
 the `KafkaTopic`s, `KafkaUser`s and `KeycloakOIDCClient`s), creates the RustFS bucket and per-ServiceAccount policies,
 writes the first control record (`EX11_UNIVERSE`, `EX11_SPEED`, `EX11_RATE`, `EX11_SEED`), then lets Argo CD sync
-`manifests/`. Re-running it resets `market-sim`'s spec to the Git defaults plus those overrides.
+`manifests/`. For the console it also generates the sign-in client's and oauth2-proxy's cookie secrets, applies the
+console's read Role in `kafka`, and creates the three throwaway users. Re-running it resets `market-sim`'s spec to the Git defaults plus those overrides.
 
 Change the spec live without the console (K.3), as the console's identity:
 
@@ -104,8 +140,9 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
 ```text
 ==> Positive checks
   ok   Application ex-11-kafka-markets is Synced/Healthy in project examples
-  ok   StatefulSet, ServiceAccount, ExternalSecret and NetworkPolicy are tracked by ex-11-kafka-markets
+  ok   StatefulSet, Deployments, HTTPRoute, ServiceAccount, ExternalSecret and NetworkPolicy are tracked by ex-11-kafka-markets
   ok   market-sim-0 is ready
+  ok   kafka-console and its oauth2-proxy are ready
   ok   the Strimzi cluster CA was copied into ex-11-kafka-markets by ESO
   ok   10 KafkaTopics are Ready
   ok   4 KafkaUsers are Ready
@@ -123,6 +160,22 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
   ok   market-sim writing to the platform's app-events is refused (TOPIC_AUTHORIZATION_FAILED)
   ok   the read-only auditor writing to ex11.markets.trades.v1 is refused (TOPIC_AUTHORIZATION_FAILED)
   ok   a client without a valid token is refused (SASL authentication failure)
+==> Console (K.2): https://kafka-lab.kind.archistrate.dev through oauth2-proxy, as the throwaway users
+  ok   the viewer (ex-11-kafka-markets-viewer) signs in through oauth2-proxy
+  ok   the console's SPA is served to the viewer
+  ok   the BFF sees the viewer as kafka-viewer, not admin
+  ok   viewer: cluster (id, 3 brokers, controller, Kafka version)
+  ok   viewer: KRaft quorum of 3 nodes, one leader = the active controller (Prometheus, platform P8)
+  ok   viewer: topics are ex11.* only; ex11.markets.trades.v1 has 6 partitions, RF 3, a GitOps owner and records
+  ok   viewer: ex11.markets.trades.v1 partitions (leaders, ISR 3, log end > 0), its KafkaTopic and min.insync.replicas=2
+  ok   viewer: ex11.markets.trades.v1 partition sizes and rates from Prometheus
+  ok   viewer: partition ex11.markets.trades.v1/0 has 3 in-sync replicas and one leader
+  ok   the admin (ex-11-kafka-markets-admin) signs in and is kafka-admin
+==> Console negative checks
+  ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
+  ok   the BFF refuses a request without a token (401)
+  ok   the BFF refuses a malformed token (401)
+  ok   the BFF refuses a token issued to another client, ex-11-kafka-markets-console-bff (401)
 ==> All checks passed.
 ```
 
@@ -131,12 +184,17 @@ the offsets check waits up to 7 minutes.
 
 ## Identities
 
-| Component | Keycloak client = KafkaUser | Used in K.1 for |
+| Component | Keycloak client = KafkaUser | Used for |
 |---|---|---|
 | market-sim | `ex-11-kafka-markets-market-sim` | the stream; a negative check |
-| console BFF | `ex-11-kafka-markets-console-bff` | the first control record; teardown's cleanup and proof |
+| console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads; the first control record; teardown's cleanup and proof |
 | auditor | `ex-11-kafka-markets-auditor` | a negative check (read-only identity writing) |
 | ex11-lab | `ex-11-kafka-markets-lab` | verification reads |
+
+The console's **sign-in** client `ex-11-kafka-markets-console` is separate: oauth2-proxy runs the authorization-code
+flow with it, and the BFF accepts only access tokens issued to it (`azp`) that carry `kafka-viewer` or
+`kafka-admin`. Its Kafka reads use the `console-bff` identity above, and its ServiceAccount `kafka-console` reads the
+Strimzi resources in `kafka` (`prereq/console-rbac.yaml`).
 
 `assign`-only readers (the control and state topics, verification) need `Describe` on a reader group
 `ex11.<component>.reader`: librdkafka's `assign()` runs a group handle that looks up the group coordinator. They
@@ -144,15 +202,18 @@ never join or commit, so no group is left behind.
 
 ## Images
 
-[images.yaml](images.yaml) declares the `services` image (`market-sim`, `ex11-lab`) and its input paths. A branch
-push builds it natively for amd64 and arm64 (`.github/workflows/images.yml`) under `inputs-<hash>`; then pin it:
+[images.yaml](images.yaml) declares two images and their input paths: `services` (`market-sim`, `ex11-lab`) and
+`kafka-console` (the BFF + the built SPA; UI-only changes retag only this one). A branch push builds them natively for
+amd64 and arm64 (`.github/workflows/images.yml`) under `inputs-<hash>`, reusing the cached dependency layers
+(cargo-chef, `npm ci`; ADR 0002 decision 9: about 2 minutes per architecture once warm); then pin them:
 
 ```bash
 scripts/images/pin.sh examples/11-kafka-markets    # writes the digest into manifests/kustomization.yaml
 ```
 
-CI (`images` job) fails until the pin matches the inputs. The image carries the notices of what it links statically
-under `/usr/share/doc/ex11-services/`.
+CI (`images` job) fails until the pins match the inputs. Each image carries the notices of what it links or bundles
+under `/usr/share/doc/ex11-services/` and `/usr/share/doc/ex11-kafka-console/` (Rust crates, the C libraries, and
+the npm packages in the SPA bundle, gated by `console/scripts/licenses.mjs`).
 
 ## kind ↔ EKS
 
