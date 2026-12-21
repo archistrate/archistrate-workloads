@@ -37,6 +37,7 @@ export interface Condition {
 export interface ClusterView {
   cluster_id: string | null;
   controller_id: number | null;
+  active_controller: number | null;
   kafka: {
     name: string;
     version: string | null;

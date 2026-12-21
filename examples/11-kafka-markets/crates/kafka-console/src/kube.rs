@@ -65,7 +65,7 @@ impl Kube {
         Ok(Some(v))
     }
 
-    /// Items of a list, with `managedFields` dropped (noise in the UI).
+    /// Items of a list, with `managedFields` and kubectl's last-applied copy dropped (noise in the UI).
     pub async fn list(&self, path: &str) -> Result<Vec<Value>> {
         let mut items = match self.get(path).await? {
             Some(Value::Object(mut o)) => match o.remove("items") {
@@ -77,6 +77,9 @@ impl Kube {
         for i in &mut items {
             if let Some(m) = i.get_mut("metadata").and_then(Value::as_object_mut) {
                 m.remove("managedFields");
+                if let Some(a) = m.get_mut("annotations").and_then(Value::as_object_mut) {
+                    a.remove("kubectl.kubernetes.io/last-applied-configuration");
+                }
             }
         }
         Ok(items)

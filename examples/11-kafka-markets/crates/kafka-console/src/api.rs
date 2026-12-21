@@ -113,7 +113,11 @@ pub struct QuorumNode {
 #[derive(Serialize)]
 pub struct ClusterView {
     cluster_id: Option<String>,
+    /// MetadataResponse's controller id. Under KRaft it is a random live broker:
+    /// brokers forward admin requests to the active controller.
     controller_id: Option<i32>,
+    /// The active controller: the KRaft quorum leader (Prometheus, P8).
+    active_controller: Option<i32>,
     kafka: Option<Value>,
     node_pools: Vec<Value>,
     brokers: Vec<BrokerView>,
@@ -136,6 +140,11 @@ pub async fn cluster(_: Viewer, State(s): State<Shared>) -> ApiResult<ClusterVie
         )),
     );
     let (leaders, partitions, urp) = (by_broker(&leaders), by_broker(&partitions), by_broker(&urp));
+    let quorum = s.quorum().await;
+    let active_controller = quorum
+        .iter()
+        .find(|q| q.state.as_deref() == Some("leader"))
+        .map(|q| q.node);
     let brokers = md
         .brokers
         .iter()
@@ -143,13 +152,12 @@ pub async fn cluster(_: Viewer, State(s): State<Shared>) -> ApiResult<ClusterVie
             id: b.id,
             host: b.host.clone(),
             port: b.port,
-            controller: md.controller_id == Some(b.id),
+            controller: active_controller == Some(b.id),
             leaders: leaders.get(&b.id).copied(),
             partitions: partitions.get(&b.id).copied(),
             under_replicated: urp.get(&b.id).copied(),
         })
         .collect();
-    let quorum = s.quorum().await;
     let ns = &s.kafka_namespace;
     let kafka_cr = s
         .kube
@@ -190,6 +198,7 @@ pub async fn cluster(_: Viewer, State(s): State<Shared>) -> ApiResult<ClusterVie
     Ok(Json(ClusterView {
         cluster_id: md.cluster_id,
         controller_id: md.controller_id,
+        active_controller,
         kafka: kafka_cr,
         node_pools,
         brokers,

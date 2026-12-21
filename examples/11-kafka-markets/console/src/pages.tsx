@@ -38,8 +38,14 @@ export function Overview() {
                 </Badge>
               ))}
             </dd>
-            <dt>Controller</dt>
-            <dd>{c.controller_id ?? "–"}</dd>
+            <dt>Active controller</dt>
+            <dd>
+              {c.active_controller ?? "–"}{" "}
+              <span className="muted">
+                (the KRaft quorum leader; metadata names broker {c.controller_id ?? "–"}, a random live broker
+                under KRaft, which forwards admin requests to the active controller)
+              </span>
+            </dd>
             <dt>ex11 topics</dt>
             <dd>
               <a href={href("topics")}>{c.topics}</a>
@@ -61,7 +67,7 @@ export function Overview() {
               {c.brokers.map((b) => (
                 <tr key={b.id}>
                   <td>
-                    <a href={href("brokers", b.id)}>{b.id}</a> {b.controller && <Badge kind="info">controller</Badge>}
+                    <a href={href("brokers", b.id)}>{b.id}</a> {b.controller && <Badge kind="info">active controller</Badge>}
                   </td>
                   <td className="mono">
                     {b.host}:{b.port}
@@ -138,7 +144,7 @@ export function Broker({ id }: { id: string }) {
             <a href={href()}>Cluster</a> / broker {b.broker.id}
           </p>
           <h1>
-            Broker {b.broker.id} {b.controller && <Badge kind="info">controller</Badge>}
+            Broker {b.broker.id} {b.controller && <Badge kind="info">active controller</Badge>}
           </h1>
           <p className="mono">
             {b.broker.host}:{b.broker.port}

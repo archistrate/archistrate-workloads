@@ -137,7 +137,8 @@ cluster_view() {
   jq -e '(.brokers | length) == 3 and .controller_id != null and .cluster_id != null and .kafka.version != null' <<<"$c" >/dev/null
 }
 quorum_view() {
-  api viewer /cluster '(.quorum | length) == 3 and ([.quorum[] | select(.state == "leader")] | length) == 1' >/dev/null
+  api viewer /cluster '(.quorum | length) == 3 and ([.quorum[] | select(.state == "leader")] | length) == 1
+    and .active_controller == ([.quorum[] | select(.state == "leader")][0].node)' >/dev/null
 }
 topics_view() {
   local t
@@ -187,7 +188,7 @@ check "the viewer ($(console_user viewer)) signs in through oauth2-proxy" signs_
 check "the console's SPA is served to the viewer" spa_served
 check "the BFF sees the viewer as kafka-viewer, not admin" me_is viewer '.viewer and (.admin | not) and (.roles == ["kafka-viewer"])'
 check "viewer: cluster (id, 3 brokers, controller, Kafka version)" cluster_view
-check "viewer: KRaft quorum of 3 nodes with one leader (Prometheus, platform P8)" quorum_view
+check "viewer: KRaft quorum of 3 nodes, one leader = the active controller (Prometheus, platform P8)" quorum_view
 check "viewer: topics are ex11.* only; $T has 6 partitions, RF 3, a GitOps owner and records" topics_view
 check "viewer: $T partitions (leaders, ISR 3, log end > 0), its KafkaTopic and min.insync.replicas=2" topic_view
 check "viewer: $T partition sizes and rates from Prometheus" topic_metrics
