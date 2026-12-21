@@ -17,7 +17,7 @@ build from.
 | Step | Also reads |
 |---|---|
 | K.1 | §2, §3, §4.1, §4.3, §8, §9 (P1–P7), §10 |
-| K.2 | §4.2, §5, §9 (P8) |
+| K.2a, K.2b | §4.2, §5, §9 (P8) |
 | K.3 | §5 (incl. §5.1), §6 |
 | K.4 | §5.1, §7.1, §7.2, §7.5, §11.1 |
 | K.5 | §4.3, §5.1, §7.3, §7.4 |
@@ -39,7 +39,7 @@ build from.
 | Console ACLs | only the BFF may create, delete or alter `ex11.*` | Structural rights (Create, Alter, AlterConfigs) only on **`ex11.scratch.`**, so the **broker** enforces "GitOps topics are read-only", not just the UI | changed |
 | UI auth (D54) | oauth2-proxy + BFF re-validation; realm roles `kafka-viewers`/`kafka-admins` | D54 confirmed. Following the realm convention, the roles are **`kafka-viewer`/`kafka-admin`**, granted through groups `kafka-viewers`/`kafka-admins` | changed |
 | On/off (D55) | compacted control topic + `SparkApplication` create/delete | D55 confirmed, plus the status topic (spec/status, as in Kubernetes) | confirmed |
-| Console layout | observe (K.2), manage + lab controls (K.3) | **Two areas** (owner request): **Cluster** for monitoring, with admin actions in context, and **Lab** for every parameter plus start/stop of each producer and consumer (§5.1) | changed |
+| Console layout | observe (K.2), manage + lab controls (K.3) | **Two areas** (owner request): **Cluster** for monitoring, with admin actions in context, and **Lab** for every parameter plus start/stop of each producer and consumer (§5.1). K.2 split into K.2a (BFF, auth, cluster/topics/partitions) and K.2b (messages, tail, groups/lag) | changed |
 | Spark | watch `ex-11-kafka-markets` or submit via `spark` | **Watch the example namespace** (Spark README "Isolated team namespace", the ADR 0008 pattern). The namespace becomes **platform-owned**. PySpark jobs ship as a ConfigMap (no image) | decided |
 | lake-sink | commit after upload; replays overwrite objects | Confirmed, with **deterministic rotation** (offset count or record-timestamp boundary, never wall clock). Without it, the "replay overwrites the same objects" claim is false | changed |
 | RustFS | `deploy.sh` applies bucket + user | Web identity: a **policy per ServiceAccount**, no user. Bucket and policies are applied and deleted by a new `_lib/rustfs.sh`, because the platform's `grants.txt` is additive-only. The network allow-list and web-identity opt-in are a platform PR | changed |
@@ -342,7 +342,8 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 |---|---|---|
 | Argo CD's Role in the namespace | `prereq/argocd-rbac.yaml` | as in `01-hello-agent` |
 | BFF: `sparkapplications` create/get/list/watch/delete; pods get/list | Role in `ex-11-kafka-markets` (`prereq/`) | admin-applied; the `examples` project never syncs RBAC |
-| BFF: `kafkatopics`, `kafkausers` get/list/watch (to mark GitOps-managed topics and show the ACLs) | Role in `kafka` (`prereq/`) | admin-applied cross-namespace read (pre-tenancy compromise) |
+| BFF: `kafkatopics`, `kafkausers`, `kafkas`, `kafkanodepools` get/list/watch (GitOps-managed topics, the ACLs, the cluster's version and node pools) | Role `ex-11-kafka-markets-console-read` in `kafka` (`prereq/console-rbac.yaml`) | admin-applied cross-namespace read (pre-tenancy compromise) |
+| BFF: PromQL on Prometheus `:9090` (replica sizes, partition rates, the KRaft quorum; K.2b: lag history) | platform `monitoring` NetworkPolicy `prometheus-from-app-namespaces`, the `kafka-console` pod only (platform ADR 0010, monitoring row; P8) | Prometheus has no authorization, so the grant names one pod, not the namespace |
 | S3 `ex-11-kafka-markets`: lake-sink rw `raw/`; spark rw `checkpoints/` and ro `raw/`; kafka-console ro `*` | RustFS policies named `system:serviceaccount:ex-11-kafka-markets:<sa>` | `_lib/rustfs.sh` (K.1, root keys through an `rc` pod, like platforms/rustfs "Operations"). The opt-in and the network allow-list are platform PR P3 |
 | Iceberg namespace `ex11_markets` in catalog `lakehouse`, and nothing else (owner decision, 2026-12-20) | Polaris principal `service-account-ex-11-kafka-markets-spark`; principal role `ex-11-kafka-markets-writer`; catalog role on `lakehouse` with table and namespace privileges on `ex11_markets` only. Keycloak realm role `polaris-ex-11-kafka-markets-writer` (Polaris maps `polaris-*` to principal roles) on the client's service account, added to its tokens by a **client-level** scope mapping (not the shared `microprofile-jwt` scope) | `_lib/polaris.sh` (K.5, management API as root, pre-tenancy compromise). `ex_extra_leftovers` also checks `polaris-ex-11-kafka-markets-*` realm roles, outside `_lib/keycloak.sh`'s `ex-<NN-name>-*` naming. The network path is platform PR P7 |
 | BFF: read-only Iceberg snapshot view (Cluster area, K.5) | Polaris principal `service-account-ex-11-kafka-markets-console-bff` with a reader role on `ex11_markets` only (realm role `polaris-ex-11-kafka-markets-reader`, same mechanism) | `_lib/polaris.sh` (K.5) |
@@ -360,16 +361,16 @@ Feature checklist for the Cluster area against Kafbat UI, AKHQ and Redpanda Cons
 
 | Feature | Kafbat / AKHQ / Redpanda | Lab console | Step |
 |---|---|---|---|
-| Cluster: KRaft quorum (leader, voters, lag), brokers, versions, broker configs | ✓ / ✓ / ✓ | ✓ (`DescribeMetadataQuorum`, `DescribeCluster`, `DescribeConfigs`) | K.2 |
-| Topics: list, partitions, RF, ISR, size, retention, cleanup policy | ✓ / ✓ / ✓ | ✓, plus a **GitOps-managed** badge and the owning `KafkaTopic` YAML | K.2 |
-| Partition drill-down: leader, replicas, ISR, log start/end, size, rate, under-replicated | ✓ / ✓ / ✓ | ✓ (`DescribeTopics`, `ListOffsets`, `DescribeLogDirs`; rate from Prometheus) | K.2 |
-| Messages: by partition + offset, by timestamp, by key | ✓ / ✓ / ✓ | ✓. "By key" hashes with murmur2 to the partition and scans a bounded window: Kafka has no key index, and the UI says so | K.2 |
-| Content filter | ✓ (CEL/JS) / ✓ / ✓ (JS) | substring or JSON-pointer equality over a bounded scan (★ 10k records) | K.2 |
-| Live tail | ✓ / ✓ / ✓ | ✓ SSE; `assign` without a group, so no offsets move. A bounded buffer (★ 1,000) drops and counts. ★ 3 tails per user | K.2 |
-| Consumer groups: members, assignment, lag per partition and over time, protocol (classic/consumer) | ✓ / ✓ / ✓ | ✓ (`DescribeConsumerGroups`, `ListConsumerGroupOffsets`; history from Kafka Exporter) | K.2 |
+| Cluster: KRaft quorum (leader, voters, lag), brokers, versions, broker configs | ✓ / ✓ / ✓ | ✓ (metadata, `DescribeConfigs`; the quorum from the raft metrics, the version from the `Kafka` CR). The **active controller** is the quorum leader: under KRaft, metadata's controller id is a random live broker that forwards admin requests | K.2a |
+| Topics: list, partitions, RF, ISR, size, retention, cleanup policy | ✓ / ✓ / ✓ | ✓, plus a **GitOps-managed** badge and the owning `KafkaTopic` | K.2a |
+| Partition drill-down: leader, replicas, ISR, log start/end, size, rate, under-replicated | ✓ / ✓ / ✓ | ✓ (metadata, watermarks; replica sizes and records/s from `kafka_log_log_size`/`_logendoffset`) | K.2a |
+| Messages: by partition + offset, by timestamp, by key | ✓ / ✓ / ✓ | ✓. "By key" hashes with murmur2 to the partition and scans a bounded window: Kafka has no key index, and the UI says so | K.2b |
+| Content filter | ✓ (CEL/JS) / ✓ / ✓ (JS) | substring or JSON-pointer equality over a bounded scan (★ 10k records) | K.2b |
+| Live tail | ✓ / ✓ / ✓ | ✓ SSE; `assign` without a group, so no offsets move. A bounded buffer (★ 1,000) drops and counts. ★ 3 tails per user | K.2b |
+| Consumer groups: members, assignment, lag per partition and over time, protocol (classic/consumer) | ✓ / ✓ / ✓ | ✓ (`DescribeConsumerGroups`, `ListConsumerGroupOffsets`; history from Kafka Exporter) | K.2b |
 | **Event timeline** (rebalances with revoked/assigned partitions, joins, leaves, crashes, commits, run progress) and **live lag** sampled every 2 s from the Admin API, so a one-minute experiment has a curve (Prometheus keeps the long history at its scrape interval) | partial / – / partial | ✓ from `ex11.lab.events.v1`, with markers for Lab actions | K.4 |
-| Schema view | registry / registry / registry | the topic's JSON Schema from Git (ConfigMap) | K.2 |
-| ACLs (read-only) | ✓ / ✓ / ✓ | `ex11.` ACLs from the `KafkaUser` CRs | K.2 |
+| Schema view | registry / registry / registry | the topic's JSON Schema from Git (ConfigMap) | K.2b |
+| ACLs (read-only) | ✓ / ✓ / ✓ | `ex11.` ACLs from the `KafkaUser` CRs | K.2b |
 | Quotas (read-only) | ✓ / – / ✓ | the `KafkaUser` quotas | K.3 |
 | Create/delete topic, alter config, add partitions | ✓ / ✓ / ✓ | `ex11.scratch.*` only. Adding partitions warns that the key → partition mapping changes | K.3 |
 | Delete records before an offset | ✓ / ✓ / ✓ | ✓ on every `ex11.*` topic | K.3 |
@@ -378,6 +379,16 @@ Feature checklist for the Cluster area against Kafbat UI, AKHQ and Redpanda Cons
 | Lab controls: parameters, start/stop of producers and consumers | – | the **Lab** area (§5.1) | K.3, grows in K.4/K.5 |
 | Lake: objects, Parquet preview; Iceberg snapshots | – | ✓ objects + Parquet preview (K.4); Iceberg snapshots through a read-only Polaris principal for the BFF on `ex11_markets` (K.5) | K.4/K.5 |
 | Kafka Connect, ksqlDB, data masking, multi-cluster | ✓ / ✓ / ✓ | out of scope | — |
+
+**Where the Cluster area's data comes from (K.2a, found in the build).** rust-rdkafka 0.40 wraps metadata,
+`DescribeConfigs` and watermarks, but not `DescribeCluster`, `DescribeConsumerGroups` or `ListOffsets` (librdkafka has
+them; K.2b calls the group ones through `rdkafka-sys` if the classic `ListGroups`/`DescribeGroups` path can't show
+consumer-protocol groups). librdkafka has **no** `DescribeMetadataQuorum` or `DescribeLogDirs` at all, so the quorum,
+replica sizes and partition rates come from Prometheus (P8). Two things the lab can teach from this:
+* the Strimzi Metrics Reporter sanitizes label values, so the series of `ex11.markets.trades.v1` carry
+  `topic="ex11_markets_trades_v1"`. This is why Kafka warns that topic names differing only in `.` and `_` collide
+  in metrics;
+* the controller id in a metadata response changes between calls: under KRaft it names a random broker.
 
 ### 5.1 Lab area
 
@@ -658,7 +669,7 @@ K.6b, P10 before K.7b.
 | P5 | K.1 | `keycloak/manifests/realm-import.yaml` + the live realm (platforms/keycloak "Updating an existing realm") | Roles `kafka-viewer`, `kafka-admin`; groups `kafka-viewers`, `kafka-admins`; `microprofile-jwt` scope mappings; `platform-admin` in `kafka-admins` | D54 roles, product-wide |
 | P6 | K.1 | `kind/scripts/lib-hosts.sh` | `kafka-lab.$KIND_DOMAIN` in `KIND_HOSTNAMES` | The managed hosts block (the Let's Encrypt wildcard and the wildcard DNS record already cover the name) |
 | P7 | K.1 (used in K.5) | `polaris/manifests/networking.yaml` (NetworkPolicy `polaris-server`) | Add the example namespace to the namespaces allowed on :8181 (today `spark`, `polaris`, `kgateway-system`) | Spark drivers in the example namespace call the Iceberg REST catalog in-cluster. Found live on 2026-12-20 |
-| P8 | K.2 | `kafka/manifests/cluster/kafka-cluster.yaml`, new `kafka/manifests/monitoring/` element in `applicationsets/kind-kafka.yaml` (last wave) | `metricsConfig: strimziMetricsReporter` (allow-list regex), `kafkaExporter` (groups/topics `ex11.*` plus the platform's), and PodMonitors + upstream dashboards (`strimzi-kafka`, `strimzi-kraft`, `strimzi-kafka-exporter`, `strimzi-kafka-oauth`), rendered only when the monitoring CRDs exist | The console's history and the operations experiments. The Spark tier's last-wave pattern means a cluster without monitoring only degrades this element. Changing `metricsConfig` rolls the brokers once. Fall back to `jmxPrometheusExporter` if a dashboard lacks a reporter metric |
+| P8 | K.2a | `kafka/manifests/cluster/kafka-cluster.yaml`, `kafka/values.yaml`, `products/kafka/monitoring/`, two wave-2 elements in `applicationsets/kind-kafka.yaml`, `monitoring/manifests/networking.yaml` | `metricsConfig: strimziMetricsReporter` (allow-list regex), `kafkaExporter` (every non-internal topic, every group; image from the GHCR mirror), the upstream dashboards `strimzi-kafka`, `strimzi-kraft`, `strimzi-kafka-exporter` (`kind-kafka-monitoring`) and a PodMonitor rendered only when its CRD exists (`kind-kafka-podmonitors`); Prometheus admits the console pod (ADR 0010 monitoring row). **As built:** the OAuth dashboard is left out (its metrics exist only through the JMX exporter) | The console's data and history, and the operations experiments. Changing `metricsConfig` rolled the brokers once (verified, 2026-12-20) |
 | P9 | K.6b | `kafka/manifests/cluster/` (kustomize), `applicationsets/kind-kafka.yaml`, new `scripts/kafka/cruise-control.sh` | **Cruise Control as a runtime switch, off by default** (owner decision, 2026-12-20). Details below | `KafkaRebalance` for O2; ≈ 0.75 GiB while on |
 | P10 | K.7b | `kafka/values.yaml` (`watchNamespaces`), `bootstrap/values.yaml` (`examples` project), then `helm upgrade argocd`; workloads `images.yaml` | ★ The Strimzi operator also watches `ex-11-kafka-markets` (a new ADR 0010 row); whitelist `kafka.strimzi.io/KafkaConnect` and `KafkaConnector`; a Connect image with the ClickHouse sink plugin, built by the ADR 0002 pipeline (multi-arch, digest-pinned), carrying the plugin's notices (ADR 0002 decision 8; `cargo deny` doesn't cover a jar, so its license is checked explicitly) | Strimzi watches only `kafka` today, so a `KafkaConnect` in the example namespace would be ignored. Strimzi's `spec.build` would need registry push credentials in the cluster. Alternative: a central Connect cluster in `kafka` that the example only configures. Planning review, 2026-12-20 |
 
@@ -702,9 +713,10 @@ examples/11-kafka-markets/
                market-auditor, network-policies, httproute, kafka-ca (SecretStore + ExternalSecret), spark-jobs
                ConfigMap, schemas ConfigMap, podmonitors
   schemas/     *.v1.json + fixtures/{valid,invalid}/
-  crates/      market-sim, lake-sink, market-auditor, lab-consumer, ch-sink (K.7), ex11-lab,
+  crates/      market-sim, kafka-console, lake-sink, market-auditor, lab-consumer, ch-sink (K.7), ex11-lab,
                ex11-common (Kafka config, CloudEvents, control, consumer framework, timeline events)
-  console/     bff/ (Rust, axum; serves the built SPA) and ui/ (React + TypeScript, Vite)
+  console/     the SPA (React + TypeScript, Vite); the BFF is crates/kafka-console (Rust, axum; serves the
+               built SPA), so UI-only changes retag only the console image
   spark/       bars_stream.py, bars_batch.py, reconcile.py
   experiments/ lib.sh (§11.1 levers + evidence), one script per experiment (G6 in K.4, the rest in K.6),
                results/<id>/<UTC>.md (generated; selected ones are quoted in LAB.md)
@@ -728,8 +740,10 @@ examples/11-kafka-markets/
     with the Java formula);
   * the Kafka denials of §4.1;
   * the schema fixtures pass and fail as labelled.
-* **K.2:** viewer navigation through the BFF API; `nobody` → 403 at oauth2-proxy; lag per partition for a running
-  group.
+* **K.2a:** the viewer signs in through oauth2-proxy and walks cluster (quorum, active controller) → topic → partition
+  through the BFF API; the admin is `kafka-admin`; `nobody` → 403 at oauth2-proxy; the BFF itself refuses a missing,
+  malformed or foreign-client token (401).
+* **K.2b:** messages by offset, timestamp and key; the live tail; lag per partition for a running group.
 * **K.3–K.5:** the "done when" checks of each step, run against the API and the auditor's `/report`.
 
 **teardown.sh order.** Each step is idempotent. The BFF's identity is deleted last but one, because it is needed to

@@ -54,9 +54,19 @@ Constraints:
    carries the generated third-party notices of what it links statically (for example librdkafka, OpenSSL, curl and
    zstd) under `/usr/share/doc/<image>/`.
 
+9. **Build cache** (added in platform Step K.2a, 2026-12-20). Each Dockerfile compiles its dependencies in their
+   own layer, keyed only by the lock files: `cargo chef cook` for Rust (librdkafka, OpenSSL, curl and zstd are most of
+   the build time), `npm ci` for UIs. The images workflow keeps the layers in BuildKit's GitHub Actions cache, one
+   scope per image × architecture (`--cache-to type=gha,mode=max`). A branch reads only its own and `main`'s cache
+   entries, so a push to `main` rebuilds every image whose inputs changed with a cache-only output: nothing is pushed
+   or tagged, and the next branch starts warm. Tags and digest pins are unchanged. Images are release builds on every
+   branch (owner decision: the tested digest is the deployed digest); the release profile has no LTO, to keep our
+   own crates' compile short. Measured: a cold build took 7–8.5 minutes per architecture, a warm rebuild after a
+   source change 1.6–2.5 minutes.
+
 ## Consequences
-* **Builds.** A branch push builds only images whose inputs changed. Merging never rebuilds, so the tested digest is
-  the deployed digest.
+* **Builds.** A branch push builds only images whose inputs changed. Merging never rebuilds an image that is pushed,
+  so the tested digest is the deployed digest; `main` only refreshes the build cache (decision 9).
 * **No secret is needed** beyond `GITHUB_TOKEN` (`packages: write`). The platform's digest-PR flow stays as it is.
   This repository diverges from it on purpose, and the platform can adopt this scheme later.
 * **The input lists must be complete.** If an input path is missing from `images.yaml`, a change to it doesn't
