@@ -501,7 +501,8 @@ async fn platform(s: &AppState) -> Value {
         s.prom
             .query_or_empty(format!("kafka_server_replicamanager_leadercount{{{sel}}}")),
         // The lab's consumers, through PodMonitor ex11-lab (K.4a).
-        s.prom.query_or_empty(r#"up{job=~".*/ex11-lab"}"#.to_owned()),
+        s.prom
+            .query_or_empty(r#"up{job=~".*/ex11-lab"}"#.to_owned()),
     );
     let scrapes: Vec<Value> = scrapes
         .iter()
