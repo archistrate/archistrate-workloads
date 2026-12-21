@@ -140,6 +140,9 @@ check "a client without a valid token is refused (SASL authentication failure)" 
   quiet_unauthenticated connect --expect auth-failed
 
 ex_log "Console (K.2): $EX11_CONSOLE_URL through oauth2-proxy, as the throwaway users"
+# A connection to the remote kind host's gateway sometimes stalls in its connect phase:
+# fail it after 10 s instead of 30 (api() retries reads).
+: "${EX_OIDC_CURL:=--connect-timeout 10}"
 JAR_DIR="$(mktemp -d)"
 PF_PID=""
 GROUP_PIDS=()
@@ -156,6 +159,7 @@ api() { # <role> <path> [jq filter]: GET through oauth2-proxy as that user; the 
   # HTTP 000 is a connection that failed or timed out on the way to the remote kind host: a read is retried.
   for try in 1 2 3; do
     status="$(ex_oidc_get "$EX11_CONSOLE_URL/api$2" "$JAR_DIR/$1" "$JAR_DIR/body")"
+    status="${status##*$'\n'}" # a failed curl prints 000 twice
     [[ "$status" == 000 ]] || break
     printf '    GET /api%s as %s: no connection (attempt %s of 3)\n' "$2" "$1" "$try" >&2
     sleep 5
