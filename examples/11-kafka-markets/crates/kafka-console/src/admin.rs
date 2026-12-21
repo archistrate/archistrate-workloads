@@ -1000,10 +1000,17 @@ pub async fn reset_offsets(
     audited(&s, &user, action, async {
         let plan = reset_plan(&s, &id, &q).await?;
         if plan["empty"] != json!(true) {
+            let members: Vec<&str> = plan["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
             return Err(ApiError::Conflict(format!(
-                "group {id} is {} with members {}: offsets can only be reset while it is empty, so stop its consumers first",
+                "group {id} is {} with {} member(s) ({}): offsets can only be reset while it is empty, so stop its consumers first",
                 plan["state"].as_str().unwrap_or("?"),
-                plan["members"]
+                members.len(),
+                members.join(", ")
             )));
         }
         confirm(req.confirm.as_deref(), &id)?;

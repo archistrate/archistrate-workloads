@@ -355,6 +355,7 @@ check "viewer: $T's schema is trade.v1, served from Git" schema_view
 check "viewer: ACLs: market-sim writes and the auditor reads $T; the 4 ex11 KafkaUsers are listed" acl_view
 check "the admin ($(console_user admin)) signs in and is kafka-admin" admin_signs_in
 
+AUDIT=ex11.lab.audit.v1
 ex_log "Console (K.3a): admin actions on a scratch topic and a group, each in $AUDIT"
 RUN="$(date +%s)"
 S="ex11.scratch.verify.k3a-$RUN"
@@ -442,7 +443,6 @@ csrf_refused() { # no X-Requested-By header: 403 before the token is even looked
   printf '    POST /topics without the header: HTTP %s %s\n' "$got" "$(head -c 200 "$JAR_DIR/send")" >&2
   [[ "$got" == 403 ]]
 }
-AUDIT=ex11.lab.audit.v1
 audit_has_every_action() { # this run's records (the filter matches its run id), valid against audit.v1
   local a
   a="$(api viewer "/topics/$AUDIT/messages?limit=500&filter=$RUN")" || return 1

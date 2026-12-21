@@ -232,6 +232,25 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
   ok   viewer: ex11.markets.trades.v1's schema is trade.v1, served from Git
   ok   viewer: ACLs: market-sim writes and the auditor reads ex11.markets.trades.v1; the 4 ex11 KafkaUsers are listed
   ok   the admin (ex-11-kafka-markets-admin) signs in and is kafka-admin
+==> Console (K.3a): admin actions on a scratch topic and a group, each in ex11.lab.audit.v1
+  ok   admin: creates scratch topic ex11.scratch.verify.k3a-<run> (3 partitions, retention.bytes 4 MiB, 4 MiB segments)
+  ok   admin: alters its retention.ms and min.insync.replicas; the other overrides stay
+  ok   admin: adds a partition (3 -> 4), with the key -> partition warning
+  ok   admin: produces 20 records to ex11.scratch.verify.k3a-<run>/0
+  ok   admin: deletes the records of ex11.scratch.verify.k3a-<run>/0 before offset 6: the log start offset moves 0 -> 6
+  ok   group ex11.lab.verify.reset-<run> (an ex11-lab reader of ex11.scratch.verify.k3a-<run>) is Stable
+  ok   admin: resetting a group with members is refused (409)
+  ok   the reader left: ex11.lab.verify.reset-<run> is Empty, with ex11.scratch.verify.k3a-<run>/0 committed at 20
+  ok   admin: resets the empty group to earliest (preview, then commit): ex11.scratch.verify.k3a-<run>/0 committed 20 -> 6, lag 14
+==> Console negative checks (K.3a): the BFF refuses viewers, cross-site requests and changes outside the scratch rules
+  ok   viewer: creating a scratch topic is refused (403)
+  ok   viewer: deleting records is refused (403)
+  ok   admin: a change without the X-Requested-By header is refused (403, CSRF)
+  ok   admin: altering GitOps topic ex11.markets.trades.v1 is refused (403: not a scratch topic)
+  ok   admin: a scratch topic over the budget (12 x 32 MiB) is refused (403)
+  ok   admin: deleting records from the audit trail is refused (403)
+  ok   admin: deletes ex11.scratch.verify.k3a-<run> (a wrong typed confirmation is refused first, 400)
+  ok   every action of this run is in ex11.lab.audit.v1: 7 kinds ok, the refusals denied or error, valid audit.v1 with CloudEvents headers
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
   ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
@@ -250,7 +269,9 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
 Offsets advance only during a simulated session: right after a session ends, the night gap lasts 5 wall minutes, so
 the offsets check waits up to 7 minutes. The K.2b checks add about 2 minutes: two `ex11-lab consume` Jobs hold the
 groups `ex11.lab.verify.classic` and `ex11.lab.verify.consumer` for 120 s (verify deletes them at the end), and Kafka
-Exporter's lag reaches Prometheus at its scrape interval.
+Exporter's lag reaches Prometheus at its scrape interval. The K.3a checks add about a minute: a third reader holds
+`ex11.lab.verify.reset-<run>` for 45 s so the reset is first refused, then allowed once the group is empty. `<run>` is
+the run's Unix time, so each run's audit records are told apart.
 
 ## Identities
 
