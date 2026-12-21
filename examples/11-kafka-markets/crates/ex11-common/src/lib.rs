@@ -9,7 +9,11 @@ pub mod control;
 pub mod events;
 pub mod groups;
 pub mod kafka;
+pub mod lake;
 pub mod murmur2;
+pub mod plane;
+#[cfg(feature = "s3")]
+pub mod s3;
 pub mod schemas;
 pub mod topics;
 

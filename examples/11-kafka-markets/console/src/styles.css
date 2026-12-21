@@ -60,3 +60,5 @@ div.toolbar { margin: 0.8rem 0 1rem; }
 div.toolbar h3 { font-size: 1rem; margin: 1rem 0 0.3rem; }
 div.preset { margin: 0.3rem 0; }
 span.confirm { display: inline-flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
+dl.facts > div { display: contents; }
+div.scroll { overflow-x: auto; }

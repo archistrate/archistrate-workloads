@@ -1,0 +1,20 @@
+{
+  "component": "lake-sink",
+  "instance": "lake-sink-0",
+  "updated_at": "2026-12-21T18:02:12.000000Z",
+  "kind": "status",
+  "observed_generation": 4,
+  "phase": "paused",
+  "effective": {"running": false, "max_records": 50000, "rotate_s": 300},
+  "rates": {"events_per_s": 0.0, "trades_per_s": 0.0, "quotes_per_s": 0.0},
+  "consumer": {
+    "group": "ex11.lake-sink",
+    "protocol": "classic/cooperative-sticky",
+    "paused": true,
+    "lag": 1204,
+    "partitions": [
+      {"topic": "ex11.markets.trades.v1", "partition": 0, "position": 5120, "committed": 4800, "high": 6004, "lag": 1204, "batch_first": 4800, "batch_records": 320}
+    ],
+    "totals": {"records": 4800, "batches": 3, "objects": 5, "bytes": 81920}
+  }
+}

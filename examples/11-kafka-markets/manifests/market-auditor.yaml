@@ -1,0 +1,89 @@
+# market-auditor: a read_committed reader of trades, quotes and bars (DESIGN §7.2).
+# No consumer group (assign; it starts at the beginning of the simulated day), so
+# one instance; a StatefulSet for the stable state key market-auditor-0. Kafka:
+# OAUTHBEARER as client ex-11-kafka-markets-auditor (Secret kafka-client-auditor).
+# The console reads its /report through Service market-auditor; Prometheus
+# scrapes /metrics (pod-monitors.yaml).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: market-auditor
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: market-auditor
+spec:
+  selector:
+    app.kubernetes.io/name: market-auditor
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: market-auditor
+spec:
+  serviceName: market-auditor
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: market-auditor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: market-auditor
+        app.kubernetes.io/part-of: ex-11-kafka-markets
+        ex11.lab/metrics: "true"
+    spec:
+      serviceAccountName: market-auditor
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: market-auditor
+          image: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
+          command: ["/usr/local/bin/market-auditor"]
+          env:
+            - name: EX11_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: EX11_LOG_FORMAT, value: json}
+            - {name: EX11_HTTP_ADDR, value: "0.0.0.0:8080"}
+            - {name: EX11_KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9096"}
+            - {name: EX11_KAFKA_CA, value: /etc/ex11/kafka-ca/ca.crt}
+            - name: EX11_OIDC_TOKEN_ENDPOINT
+              value: https://iam.kind.archistrate.dev/realms/platform/protocol/openid-connect/token
+            - {name: EX11_HTTPS_EXTRA_CA, value: /etc/archistrate/gateway-ca/ca.crt}
+            - name: EX11_OIDC_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: kafka-client-auditor, key: client-id}}
+            - name: EX11_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: kafka-client-auditor, key: client-secret}}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {cpu: 300m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka-ca, mountPath: /etc/ex11/kafka-ca, readOnly: true}
+            - {name: gateway-ca, mountPath: /etc/archistrate/gateway-ca, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: kafka-ca, secret: {secretName: kafka-cluster-ca}}
+        - {name: gateway-ca, configMap: {name: kind-gateway-ca, optional: true}}

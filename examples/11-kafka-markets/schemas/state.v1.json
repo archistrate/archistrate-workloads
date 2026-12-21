@@ -19,7 +19,7 @@
   "$defs": {
     "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
     "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
-    "phase": {"enum": ["starting", "running", "night", "stopped", "done", "failed", "cancelled", "error"]},
+    "phase": {"enum": ["starting", "running", "night", "stopped", "paused", "done", "failed", "cancelled", "error"]},
     "position": {
       "type": "object",
       "required": ["sim_date", "step"],
@@ -53,7 +53,37 @@
           "additionalProperties": {"type": "integer", "minimum": 0}
         },
         "pending": {"type": "object"},
-        "message": {"type": "string", "maxLength": 1024}
+        "message": {"type": "string", "maxLength": 1024},
+        "consumer": {
+          "type": "object",
+          "description": "Consumers (K.4+): their group, partitions, lag and counters.",
+          "required": ["protocol", "paused", "lag", "partitions"],
+          "properties": {
+            "group": {"type": "string", "pattern": "^ex11\\."},
+            "protocol": {"type": "string"},
+            "paused": {"type": "boolean"},
+            "backpressure": {"type": "boolean"},
+            "lag": {"type": "integer", "minimum": 0},
+            "partitions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["topic", "partition"],
+                "properties": {
+                  "topic": {"type": "string", "pattern": "^ex11\\."},
+                  "partition": {"type": "integer", "minimum": 0},
+                  "position": {"type": "integer"},
+                  "committed": {"type": "integer"},
+                  "high": {"type": "integer", "minimum": 0},
+                  "lag": {"type": "integer", "minimum": 0},
+                  "batch_first": {"type": "integer", "minimum": 0},
+                  "batch_records": {"type": "integer", "minimum": 0}
+                }
+              }
+            },
+            "totals": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
+          }
+        }
       }
     },
     "day": {

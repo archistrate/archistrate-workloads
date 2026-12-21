@@ -212,6 +212,7 @@ impl Engine {
                     pending.into()
                 },
                 message: self.control_error.clone(),
+                consumer: None,
             }),
         };
         output::json_record(

@@ -739,14 +739,29 @@ async fn cleanup(env: &KafkaEnv, group_prefix: &str, topic_prefix: &str) -> Resu
     let opts = AdminOptions::new().operation_timeout(Some(TIMEOUT));
     let mut ok = true;
     if !groups.is_empty() {
-        let refs: Vec<&str> = groups.iter().map(String::as_str).collect();
-        for r in admin.delete_groups(&refs, &opts).await? {
-            match r {
-                Ok(g) => println!("deleted group {g}"),
-                Err((g, e)) => {
-                    ok = false;
-                    println!("group {g}: {e:?}");
+        // A static member (lake-sink's group.instance.id) doesn't leave its group when its
+        // pod goes: the group stays non-empty until session.timeout.ms (45 s) expires it.
+        let mut pending = groups.clone();
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !pending.is_empty() {
+            let refs: Vec<&str> = pending.iter().map(String::as_str).collect();
+            let mut retry = Vec::new();
+            for r in admin.delete_groups(&refs, &opts).await? {
+                match r {
+                    Ok(g) => println!("deleted group {g}"),
+                    Err((g, RDKafkaErrorCode::NonEmptyGroup)) if Instant::now() < deadline => {
+                        println!("group {g}: not empty yet (a static member's session), retrying");
+                        retry.push(g);
+                    }
+                    Err((g, e)) => {
+                        ok = false;
+                        println!("group {g}: {e:?}");
+                    }
                 }
+            }
+            pending = retry;
+            if !pending.is_empty() {
+                tokio::time::sleep(Duration::from_secs(5)).await;
             }
         }
     }

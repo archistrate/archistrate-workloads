@@ -10,15 +10,19 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The lake browser (K.4a): S3 through web identity, Parquet read without Arrow.
+aws-sdk-s3.workspace = true
 axum = { workspace = true, features = ["json", "query"] }
 base64 = "0.22"
+bytes.workspace = true
 chrono.workspace = true
-ex11-common.workspace = true
+ex11-common = { workspace = true, features = ["s3"] }
 futures-util = { version = "0.3", default-features = false }
 # The Lab area resolves market-sim's spec with its own Git defaults and rules.
 market-sim = { path = "../market-sim" }
 # Linked against the same vendored, static OpenSSL as librdkafka (workloads ADR 0003).
 openssl = "0.10"
+parquet = { workspace = true, features = ["json"] }
 rdkafka.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
 serde.workspace = true

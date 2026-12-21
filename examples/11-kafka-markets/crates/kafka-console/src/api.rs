@@ -47,6 +47,8 @@ pub struct AppState {
     pub scratch_budget: i64,
     /// The Lab area's view of the control plane (K.3b).
     pub lab: Arc<crate::lab::Lab>,
+    /// The S3 lake and market-auditor (K.4a).
+    pub lake: crate::lake::Lake,
 }
 
 pub type Shared = Arc<AppState>;

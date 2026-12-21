@@ -5,6 +5,7 @@ import { Status } from "./components.tsx";
 import { Group, Groups } from "./groups.tsx";
 import { useApi } from "./hooks.ts";
 import { Lab } from "./lab.tsx";
+import { Lake } from "./lake.tsx";
 import { Messages, Tail } from "./messages.tsx";
 import { Broker, Overview, Partition, Topic, Topics } from "./pages.tsx";
 import { href, useLocation } from "./router.ts";
@@ -22,6 +23,7 @@ function Page({ route, query }: { route: string[]; query: URLSearchParams }) {
   if (a === "acls") return <Acls />;
   if (a === "schemas" && b !== undefined) return <Schema name={b} />;
   if (a === "lab") return <Lab />;
+  if (a === "lake") return <Lake query={query} />;
   return <Overview />;
 }
 
@@ -45,6 +47,7 @@ export function App() {
           {sub("topics", "Topics")}
           {sub("groups", "Groups")}
           {sub("acls", "ACLs")}
+          {sub("lake", "Lake")}
           <a className="sub" href={href("topics", AUDIT_TOPIC, "messages")}>
             Audit
           </a>

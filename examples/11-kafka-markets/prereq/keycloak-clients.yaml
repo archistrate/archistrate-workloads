@@ -3,7 +3,7 @@
 # id is the Kafka principal (`azp`) and the KafkaUser's name. deploy.sh
 # generates each secret and writes it twice: into `keycloak` (this CR's
 # secretRef) and into the example namespace (kafka-client-<component>). Nothing
-# is committed. K.1 identities; the others arrive with K.2-K.5.
+# is committed. K.1 identities, lake-sink (K.4a); the others arrive with K.4b/K.5.
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: KeycloakOIDCClient
 metadata:
@@ -38,6 +38,24 @@ spec:
     auth:
       method: client-secret
       secretRef: {name: ex-11-kafka-markets-console-bff-oidc-client, key: client-secret}
+    loginFlows: [SERVICE_ACCOUNT]
+---
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakOIDCClient
+metadata:
+  name: ex-11-kafka-markets-lake-sink
+  namespace: keycloak
+  labels:
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  keycloakCRName: keycloak
+  realm: platform
+  client:
+    displayName: "ex 11-kafka-markets: lake-sink (Kafka consumer)"
+    enabled: true
+    auth:
+      method: client-secret
+      secretRef: {name: ex-11-kafka-markets-lake-sink-oidc-client, key: client-secret}
     loginFlows: [SERVICE_ACCOUNT]
 ---
 apiVersion: k8s.keycloak.org/v2alpha1

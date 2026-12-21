@@ -8,12 +8,20 @@ rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+# The S3 client (lake-sink, the console's lake browser).
+s3 = ["dep:aws-config", "dep:aws-sdk-s3", "dep:aws-smithy-http-client"]
+
 [dependencies]
 anyhow.workspace = true
+aws-config = { workspace = true, optional = true }
+aws-sdk-s3 = { workspace = true, optional = true }
+aws-smithy-http-client = { workspace = true, optional = true }
 chrono.workspace = true
 jsonschema.workspace = true
 rdkafka.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

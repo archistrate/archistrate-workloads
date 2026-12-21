@@ -5,7 +5,7 @@
 // checks every change again, refuses viewers and audits each attempt.
 import type { ReactNode } from "react";
 import { useState } from "react";
-import type { LabChange, LabComponent, LabInstance, LabView, SchemaView } from "./api.ts";
+import type { AuditReport, ConsumerStatus, LabChange, LabComponent, LabInstance, LabView, SchemaView } from "./api.ts";
 import { send } from "./api.ts";
 import { AUDIT_TOPIC, Confirm, Outcome, useAction, useIsAdmin } from "./admin.tsx";
 import { Badge, Status } from "./components.tsx";
@@ -151,6 +151,17 @@ function Input({
       </span>
     );
   }
+  if (schema.type === "string") {
+    return (
+      <input
+        type="text"
+        value={value === undefined || value === null ? "" : String(value)}
+        disabled={disabled}
+        style={{ width: "16em" }}
+        onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
+      />
+    );
+  }
   return (
     <input
       type="number"
@@ -218,7 +229,8 @@ function GuardedButton({
 }
 
 function phaseBadge(phase: string): ReactNode {
-  const kind = phase === "running" ? "ok" : phase === "night" || phase === "starting" ? "info" : phase === "stopped" ? "warn" : "bad";
+  const kind =
+    phase === "running" ? "ok" : phase === "night" || phase === "starting" ? "info" : phase === "stopped" || phase === "paused" ? "warn" : "bad";
   return <Badge kind={kind}>{phase}</Badge>;
 }
 
@@ -256,6 +268,7 @@ function StatusStrip({ components }: { components: LabComponent[] }) {
           <th>Instance</th>
           <th>Phase</th>
           <th>Events/s</th>
+          <th title="Consumers: high watermark − committed offset (the auditor: − position)">Lag</th>
           <th>Spec generation</th>
           <th>Observed</th>
           <th>Pending</th>
@@ -268,7 +281,7 @@ function StatusStrip({ components }: { components: LabComponent[] }) {
             ? [
                 <tr key={c.name}>
                   <td className="mono">{c.name}</td>
-                  <td colSpan={7} className="muted">
+                  <td colSpan={8} className="muted">
                     no status yet
                   </td>
                 </tr>,
@@ -279,6 +292,7 @@ function StatusStrip({ components }: { components: LabComponent[] }) {
                   <td className="mono">{i.instance}</td>
                   <td>{phaseBadge(i.phase)}</td>
                   <td>{num(i.rates?.events_per_s, 1)}</td>
+                  <td>{i.consumer ? num(i.consumer.lag) : "–"}</td>
                   <td>{c.generation ?? "– (Git defaults)"}</td>
                   <td>{i.observed_generation}</td>
                   <td>{pendingOf(c, i).length > 0 ? pendingOf(c, i) : <Badge kind="ok">in sync</Badge>}</td>
@@ -334,7 +348,7 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
         {inst && phaseBadge(inst.phase)}{" "}
         {admin && (
           <GuardedButton
-            label={running ? "Stop production" : "Start production"}
+            label={c.role === "consumer" ? (running ? "Pause" : "Resume") : running ? "Stop production" : "Start production"}
             component={c.name}
             fields={[]}
             busy={a.busy}
@@ -357,6 +371,22 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
         .
       </p>
       {inst?.message && <div className="error">{inst.message}</div>}
+      {c.role === "consumer" && (
+        <p className="muted small">
+          Pause is not stop: a paused consumer calls <span className="mono">pause()</span> on its partitions and keeps them
+          (no rebalance), so its lag grows until it resumes.
+          {c.name === "lake-sink" && (
+            <>
+              {" "}
+              What it wrote is on the <a href="#/lake">Lake</a> page.
+            </>
+          )}
+        </p>
+      )}
+      {inst?.consumer && <ConsumerDetails cs={inst.consumer} />}
+      {c.name === "auditor" && (
+        <AuditorReportView admin={admin} busy={a.busy} onReset={() => update({ reset_view: microTime() })} />
+      )}
       {c.desired_error && <div className="error">The spec is invalid: {c.desired_error}</div>}
       {pendingOf(c, inst ?? ({ in_sync: true } as LabInstance))}
       <table className="lab">
@@ -458,6 +488,142 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
   );
 }
 
+// RFC 3339 with microseconds, the payloads' one time format.
+function microTime(): string {
+  return new Date().toISOString().replace(/Z$/, "000Z");
+}
+
+function ConsumerDetails({ cs }: { cs: ConsumerStatus }) {
+  const t = cs.totals ?? {};
+  return (
+    <>
+      <p className="small">
+        {cs.group ? (
+          <>
+            Group <a href={href("groups", cs.group)} className="mono">{cs.group}</a>,{" "}
+          </>
+        ) : (
+          "No group (assign), "
+        )}
+        protocol <span className="mono">{cs.protocol}</span>, lag {num(cs.lag)}{" "}
+        {cs.paused && <Badge kind="warn">{cs.backpressure ? "paused by backpressure" : "paused"}</Badge>}
+        {Object.keys(t).length > 0 && (
+          <span className="muted">
+            {" "}
+            · {Object.entries(t).map(([k, v]) => `${k} ${num(v)}`).join(" · ")}
+          </span>
+        )}
+      </p>
+      {cs.partitions.length > 0 && (
+        <table className="compact">
+          <thead>
+            <tr>
+              <th>Topic/partition</th>
+              <th>Position</th>
+              <th>Committed</th>
+              <th>High</th>
+              <th>Lag</th>
+              <th title="Records not uploaded yet: the batch closes at the first record of the next window or offset block">Open batch</th>
+            </tr>
+          </thead>
+          <tbody>
+            {cs.partitions.map((p) => (
+              <tr key={`${p.topic}/${p.partition}`}>
+                <td className="mono">
+                  <a href={href("topics", p.topic, "partitions", p.partition)}>
+                    {p.topic}/{p.partition}
+                  </a>
+                </td>
+                <td>{p.position ?? "–"}</td>
+                <td>{p.committed ?? "–"}</td>
+                <td>{p.high ?? "–"}</td>
+                <td>{num(p.lag)}</td>
+                <td className="small">{p.batch_first === undefined ? "–" : `from ${p.batch_first}, ${num(p.batch_records)} records`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+function AuditorReportView({ admin, busy, onReset }: { admin: boolean; busy: boolean; onReset: () => void }) {
+  const report = useApi<AuditReport>("/auditor/report", 5000);
+  return (
+    <Status state={report}>
+      {(r) => (
+        <>
+          <p className="small">
+            {r.clean ? <Badge kind="ok">clean</Badge> : <Badge kind="bad">loss, duplicates or broken bars</Badge>} View since{" "}
+            {r.view.since}, from simulated day {r.view.sim_date ?? "–"} (started {r.view.day_start ?? "–"});{" "}
+            {r.view.from_day_start} of {r.view.partitions} partitions still hold the day's start (elsewhere the first seq of a
+            key is a baseline).{" "}
+            {admin && (
+              <button type="button" disabled={busy} onClick={onReset}>
+                Reset the view to the start of the simulated day
+              </button>
+            )}
+          </p>
+          <table className="compact">
+            <thead>
+              <tr>
+                <th>Topic</th>
+                <th>Records</th>
+                <th>Keys</th>
+                <th title="Gaps not filled by a reordered record">Missing</th>
+                <th>Duplicates</th>
+                <th>Reordered</th>
+                <th>Baselines</th>
+                <th>Poison</th>
+                <th>Bad bars</th>
+                <th>Latency p50 / p99</th>
+              </tr>
+            </thead>
+            <tbody>
+              {Object.entries(r.topics).map(([t, v]) => (
+                <tr key={t}>
+                  <td className="mono">{t}</td>
+                  <td>{num(v.records)}</td>
+                  <td>{num(v.keys)}</td>
+                  <td className={v.missing > 0 ? "error" : ""}>{num(v.missing)}</td>
+                  <td className={v.duplicates > 0 ? "error" : ""}>{num(v.duplicates)}</td>
+                  <td>{num(v.reordered)}</td>
+                  <td>{num(v.baseline_keys)}</td>
+                  <td>{num(v.poison)}</td>
+                  <td className={v.bar_violations > 0 ? "error" : ""}>{num(v.bar_violations)}</td>
+                  <td>
+                    ≤ {num(v.latency.p50_s, 2)} s / ≤ {num(v.latency.p99_s, 2)} s
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {r.recent.length > 0 && (
+            <details>
+              <summary className="small">Last {r.recent.length} anomalies</summary>
+              <table className="compact">
+                <tbody>
+                  {r.recent.map((x, i) => (
+                    <tr key={i} className="small">
+                      <td>{x.kind}</td>
+                      <td className="mono">
+                        {x.topic}/{x.partition}@{x.offset}
+                      </td>
+                      <td className="mono">{x.key}</td>
+                      <td>{x.detail}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          )}
+        </>
+      )}
+    </Status>
+  );
+}
+
 function Platform({ p }: { p: LabView["platform"] }) {
   const yes = (v: boolean | null, on = "on", off = "off") =>
     v === null ? <span className="muted">unknown</span> : <Badge kind={v ? "ok" : "info"}>{v ? on : off}</Badge>;
@@ -480,6 +646,18 @@ function Platform({ p }: { p: LabView["platform"] }) {
         </dd>
         <dt>Prometheus</dt>
         <dd>{yes(p.prometheus, "connected", "not configured")}</dd>
+        <dt>Lab consumers scraped</dt>
+        <dd>
+          {p.scrapes.length === 0 ? (
+            <span className="muted">none (PodMonitor ex11-lab)</span>
+          ) : (
+            p.scrapes.map((x) => (
+              <Badge key={x.pod} kind={x.up ? "ok" : "bad"}>
+                {x.pod} {x.up ? "up" : "down"}
+              </Badge>
+            ))
+          )}
+        </dd>
       </dl>
     </section>
   );
@@ -495,8 +673,8 @@ export function Lab() {
         Desired state goes to the compacted <span className="mono">ex11.lab.control.v1</span> (one key per component,
         each change a new <i>generation</i>); components report what they applied to{" "}
         <span className="mono">ex11.lab.state.v1</span>. Both survive pod restarts: everyone re-reads them from the
-        start. Every change is in the <a href={href("topics", AUDIT_TOPIC, "messages")}>audit trail</a>. Consumers'
-        panels (pause vs stop) arrive with K.4, Spark's with K.5.
+        start. Every change is in the <a href={href("topics", AUDIT_TOPIC, "messages")}>audit trail</a>. The lab
+        consumers' panels (stop, crash, slow) arrive with K.4b, Spark's with K.5.
       </p>
       <Status state={lab}>
         {(v) => (

@@ -2,7 +2,9 @@
 # subject to NetworkPolicy):
 #   kafka-console-oauth2-proxy :4180 <- kgateway-system (the edge route)
 #   kafka-console              :8080 <- kafka-console-oauth2-proxy only
-# Later steps add metrics scrapes and Spark driver/executor traffic.
+#   market-auditor             :8080 <- kafka-console (/report) and Prometheus
+#   lake-sink                  :8080 <- Prometheus
+# Later steps add Spark driver/executor traffic.
 # Egress stays open: Kafka, Keycloak, RustFS and Prometheus admit this
 # namespace by name (platform ADR 0010) and authorize per identity.
 apiVersion: networking.k8s.io/v1
@@ -44,5 +46,42 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: kafka-console-oauth2-proxy
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lab-metrics
+spec:
+  podSelector:
+    matchLabels:
+      ex11.lab/metrics: "true"
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - {protocol: TCP, port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: market-auditor
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: market-auditor
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kafka-console
       ports:
         - {protocol: TCP, port: 8080}

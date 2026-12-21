@@ -24,7 +24,7 @@ ex_init "$(dirname "${BASH_SOURCE[0]}")"
 # <client>-oidc-client in `keycloak` (the CR's secretRef) and in Secret
 # kafka-client-<component> here (client-id, client-secret). deploy.sh generates
 # them; nothing is committed.
-COMPONENTS=(market-sim console-bff auditor lab)
+COMPONENTS=(market-sim console-bff auditor lab lake-sink)
 client_id() { printf '%s-%s' "$EX_APP" "$1"; }
 kc_secret() { printf '%s-oidc-client' "$(client_id "$1")"; }
 ns_secret() { printf 'kafka-client-%s' "$1"; }
@@ -40,7 +40,7 @@ IMAGE_REPO="ghcr.io/archistrate/workloads/examples/11-kafka-markets/services"
 CONSOLE_IMAGE_REPO="ghcr.io/archistrate/workloads/examples/11-kafka-markets/kafka-console"
 JOB_CA_SECRET="ex11-lab-kafka-ca"
 BUCKET="$EX_NAMESPACE"
-# RustFS policies per ServiceAccount (DESIGN §4.3); the SAs arrive with K.2-K.5.
+# RustFS policies per ServiceAccount (DESIGN §4.3): lake-sink and kafka-console (K.4a), spark (K.5).
 RUSTFS_GRANTS=("lake-sink raw/:rw" "spark checkpoints/:rw raw/:ro" "kafka-console *:ro")
 RUSTFS_SAS=(lake-sink spark kafka-console)
 KAFKA_TOPICS_FILE="$EX_DIR/prereq/kafka-topics.yaml"

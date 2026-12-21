@@ -20,7 +20,8 @@ build from.
 | K.2a, K.2b | §4.2, §5, §9 (P8) |
 | K.3a | §5 (the K.3 rows) |
 | K.3b | §5.1, §6 |
-| K.4 | §5.1, §7.1, §7.2, §7.5, §11.1 |
+| K.4a | §5.1, §6, §7.1, §7.2 |
+| K.4b | §5.1, §6, §7.5, §11.1 |
 | K.5 | §4.3, §5.1, §7.3, §7.4 |
 | K.6a, K.6b | §7.5, §8 (shared cluster), §9 (P9), §11 |
 | K.7 | §3.2, §4.1, §7.6, §9 (P10), §11 (A3) |
@@ -293,8 +294,8 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 |---|---|---|---|---|
 | market-sim (`market-sim`) | `ex-11-kafka-markets-market-sim` | OAUTHBEARER | Write, Describe: trades, quotes, instruments, prefix `ex11.scratch.` (bounded runs). Read, Write, Describe: `ex11.lab.state.v1`. Read, Describe: `ex11.lab.control.v1` | TransactionalId prefix `ex11.market-sim`: Write, Describe. Group prefix `ex11.market-sim`: Describe only (see below) |
 | kafka-console BFF (`kafka-console`) | `ex-11-kafka-markets-console-bff` | OAUTHBEARER | Read, Describe, DescribeConfigs, Delete: prefix `ex11.`. Create, Alter, AlterConfigs, Write: prefix `ex11.scratch.`. Write: `ex11.lab.control.v1`, `ex11.lab.audit.v1` (and the events topic, for Spark lifecycle events) | Group prefix `ex11.`: Read, Describe, Delete. Cluster: Describe, DescribeConfigs |
-| lake-sink (`lake-sink`) | `ex-11-kafka-markets-lake-sink` | OAUTHBEARER | Read, Describe: trades, quotes. Write, Describe: both DLQs. Read: control. Write: state | Group `ex11.lake-sink` (literal): Read |
-| market-auditor (`market-auditor`) | `ex-11-kafka-markets-auditor` | OAUTHBEARER | Read, Describe: trades, quotes, bars, prefix `ex11.scratch.` (to audit a run). Read: control. Write: state | Group prefix `ex11.auditor`: Read |
+| lake-sink (`lake-sink`) | `ex-11-kafka-markets-lake-sink` | OAUTHBEARER | Read, Describe: trades, quotes. Write, Describe: both DLQs. Read: control. Write: state | Group prefix `ex11.lake-sink`: Read (the group and its control reader `ex11.lake-sink.reader`; K.4a) |
+| market-auditor (`market-auditor`) | `ex-11-kafka-markets-auditor` | OAUTHBEARER | Read, Describe: trades, quotes, bars, instruments (the day's start, K.4a), prefix `ex11.scratch.` (to audit a run). Read: control. Write: state | Group prefix `ex11.auditor`: Read |
 | Spark jobs (`spark`, from the Spark chart) | `ex-11-kafka-markets-spark` | OAuth-over-PLAIN | Read, Describe: trades, quotes, instruments, prefix `ex11.scratch.`. Write, Describe: bars, both DLQs | Group prefix `ex11.spark` (the source's `groupIdPrefix`): Read |
 | lab-consumer ×8 (`lab-consumer`) | `ex-11-kafka-markets-lab-consumer` | OAUTHBEARER | Read, Describe: prefix `ex11.markets.`, prefix `ex11.scratch.`. Write, Describe: prefix `ex11.scratch.` (consume-transform-produce output). Read: control. Write: state | Group prefix `ex11.lab-consumer`: Read, Describe. TransactionalId prefix `ex11.lab-consumer`: Write, Describe |
 | ex11-lab Jobs (`ex11-lab`) | `ex-11-kafka-markets-lab` | OAUTHBEARER | Read, Describe: prefix `ex11.`. Create, Write, Delete, Alter, AlterConfigs: prefix `ex11.scratch.` | Group prefix `ex11.lab`: Read, Delete. TransactionalId prefix `ex11.lab`: Write, Describe |
@@ -530,6 +531,36 @@ status.
 * **Libraries.** `aws-sdk-s3` (default credential chain = web identity; `AWS_ENDPOINT_URL_S3` and path-style come
   from the manifest), plus `arrow`/`parquet`.
 
+**lake-sink (K.4a, found in the build).**
+* **`rd_kafka_offset_store()` stores offset + 1.** It takes the last *processed* offset. The first version passed the
+  offset after the batch, so every restart skipped one record per partition. A local `kill -9` test found it: the
+  coverage showed a one-offset gap at the restart point while the auditor stayed clean, because the record was in
+  Kafka. The sink now stores the batch's last covered offset.
+* **A batch covers up to the closing record − 1**, not to its last record. Offsets without a record (transaction
+  markers) then sit inside a batch, and the coverage of a healthy partition is contiguous.
+* **A static member blocks `DeleteGroups`.** After the pod goes, the group stays non-empty until
+  `session.timeout.ms` (45 s) expires the member. `ex11-lab cleanup` (teardown) retries `NON_EMPTY_GROUP` for up to
+  90 s.
+* **The Rust SDK ignores `AWS_CA_BUNDLE`.** The platform injects it with the other web-identity settings, so
+  `ex11-common::s3` builds the HTTPS client with that file trusted next to the system roots. The SDK's TLS
+  (rustls + AWS-LC) brought one new license, ISC, into `deny.toml` (owner-approved).
+* **An open batch waits for the next record.** At night (5 wall minutes between simulated days) or with production
+  stopped, the open batches stay open and uncommitted: their records show as lag. That is the price of deterministic
+  rotation; `verify.sh` waits for a simulated day before it measures.
+* **Changing `max_records` or `rotate_s` needs a typed confirmation.** A replay across the change cuts other batches
+  than the uploaded ones, so the lake can get overlapping objects (the D5 lesson, in the Lab).
+* **The console checks the lake against the group.** `/api/lake/coverage` lists the objects of a topic, computes each
+  partition's batches, gaps and overlaps, and compares them with `ex11.lake-sink`'s committed offsets: an offset
+  committed but in no object would be loss.
+* **Every Kafka client of a process rewrote one CA file.** `ex11-common` writes the token endpoint's CA bundle (system
+  roots + the kind gateway CA) to `/tmp/ex11-https-ca-<pid>.pem` for each client it configures, while librdkafka
+  threads of the earlier clients may read it. lake-sink makes five clients at start and logged `error adding trust
+  anchors` and one failed token fetch (likely K.3b's one-off `Local: Authentication failure` too). The file is now
+  written beside and renamed into place.
+* **Argo CD needs a Role for the PodMonitor.** The examples AppProject whitelists `PodMonitor` (P4), but the
+  controller's rights in the namespace come from the example's Role (`prereq/argocd-rbac.yaml`), which now lists
+  `monitoring.coreos.com/podmonitors`.
+
 ### 7.2 market-auditor (Rust, K.4)
 
 * A `read_committed` consumer of trades, quotes and bars. It checks `seq` per `(producer_id, key, topic, sim_date)`
@@ -539,6 +570,30 @@ status.
 * **Metrics.** Prometheus: `ex11_audit_gaps_total`, `ex11_audit_duplicates_total`, `ex11_audit_reordered_total`,
   `ex11_e2e_latency_seconds` (consume wall time − record timestamp), labelled by topic. A `/report` JSON endpoint
   serves `verify.sh` and the experiments.
+
+**market-auditor (K.4a, found in the build).**
+* **Where the simulated day starts.** The auditor reads the compacted instruments topic: its latest `sim_date` is the
+  current day, and the earliest record time among that day's instruments is the day's wall-clock start (market-sim
+  publishes the instruments first). `offsetsForTimes` at that time gives each partition's start. The auditor therefore
+  also reads instruments (an ACL added to §4.1).
+* **Retention can delete the day's start.** At a high `rate`, 24 MiB per partition holds less than a day. Where the
+  view starts at the log start (and it isn't 0), the first seq of each key is a *baseline*, not a gap; a day that
+  begins during the view is judged everywhere.
+* **Missing, not gaps.** A jump records its seqs as holes. A hole that arrives later is *reordered* (out-of-order
+  delivery, not loss); `missing` counts the holes still open. `clean` = nothing missing, no duplicates, no broken
+  bars.
+* **Latency counts only live records**, from the high watermark at the view's start on: the catch-up after a start or
+  a view reset would otherwise fill the histogram with minutes.
+* **A view that starts before the first simulated day** (an empty instruments topic) starts at the log start, with
+  no `sim_date`, and judges every partition from its first record.
+* **A view reset is a spec field.** The Lab's button writes the time into `reset_view`; a new value rebuilds the view.
+  It is idempotent, so a restart applying it again is harmless.
+* **Its catch-up was OOMKilled at 128 Mi.** Replaying a busy simulated day (verify's `burst` preset, then a view
+  reset) on 15 partitions held ~87 MB with `queued.max.messages.kbytes` 4096 and crossed the limit on the cluster,
+  then crash-looped, because every start replays the day again. librdkafka bounds its prefetch by payload bytes and
+  message count, not by the buffers behind them, so the auditor now also caps `queued.min.messages` (2,000) and
+  fetches small (`max.partition.fetch.bytes` 128 KiB, `fetch.max.bytes` 1 MiB, the floor `message.max.bytes`
+  allows): the same 740k-record replay peaks at 42 MB, at about 8k records/s. lake-sink got the same treatment.
 
 ### 7.3 Spark Structured Streaming (PySpark, K.5)
 

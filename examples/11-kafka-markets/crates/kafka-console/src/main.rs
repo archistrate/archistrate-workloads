@@ -13,6 +13,9 @@
 //! | `CONSOLE_UI_DIR` | the built SPA (default `/usr/share/kafka-console/ui`) |
 //! | `CONSOLE_TAILS_PER_USER` | live tails a user may hold open (default 3) |
 //! | `CONSOLE_SCRATCH_BUDGET_MIB` | Σ partitions × retention.bytes of all scratch topics (default 64, at most 256) |
+//! | `CONSOLE_LAKE_GROUP` | lake-sink's consumer group (default `ex11.lake-sink`) |
+//! | `CONSOLE_AUDITOR_URL` | market-auditor's base URL (default `http://market-auditor:8080`) |
+//! | `AWS_*`, `EX11_S3_*` | the lake's S3 (`ex11_common::s3`; web identity on kind) |
 //! | `EX11_HTTPS_EXTRA_CA` | `:`-separated PEM files also trusted for HTTPS (kind: the gateway CA) |
 //! | `EX11_KAFKA_*`, `EX11_OIDC_*` | the BFF's Kafka identity (`ex11_common::kafka`) |
 
@@ -25,6 +28,7 @@ mod groups;
 mod kafka;
 mod kube;
 mod lab;
+mod lake;
 mod prom;
 
 use std::sync::Arc;
@@ -92,6 +96,14 @@ async fn main() -> Result<()> {
         "CONSOLE_SCRATCH_BUDGET_MIB must be 1..={}",
         admin::BUDGET_MAX_MIB
     );
+    let lake = lake::Lake {
+        s3: ex11_common::s3::client().await?,
+        bucket: ex11_common::s3::bucket(),
+        group: var("CONSOLE_LAKE_GROUP").unwrap_or_else(|| "ex11.lake-sink".into()),
+        auditor_url: var("CONSOLE_AUDITOR_URL")
+            .unwrap_or_else(|| "http://market-auditor:8080".into()),
+        http: http.clone(),
+    };
     let shutting_down = Arc::new(AtomicBool::new(false));
     let state = Arc::new(api::AppState {
         verifier: auth::TokenVerifier::new(
@@ -110,6 +122,7 @@ async fn main() -> Result<()> {
         auditor: audit::Auditor::new(audit::producer(&kafka_env)?),
         scratch_budget: scratch_budget_mib << 20,
         lab: Arc::new(lab::Lab::new()?),
+        lake,
     });
     lab::spawn_reader(state.lab.clone(), kafka_env.clone());
     tracing::info!(
@@ -168,6 +181,10 @@ async fn main() -> Result<()> {
         .route("/lab", get(lab::overview))
         .route("/lab/{component}", patch(lab::update).delete(lab::reset))
         .route("/lab/{component}/presets/{preset}", post(lab::preset))
+        .route("/lake", get(lake::list))
+        .route("/lake/coverage", get(lake::coverage))
+        .route("/lake/object", get(lake::object))
+        .route("/auditor/report", get(lake::auditor_report))
         .fallback(|| async {
             (
                 StatusCode::NOT_FOUND,

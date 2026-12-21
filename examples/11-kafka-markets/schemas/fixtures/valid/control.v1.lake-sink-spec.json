@@ -1,0 +1,17 @@
+{
+  "component": "lake-sink",
+  "kind": "spec",
+  "generation": 4,
+  "updated_at": "2026-12-21T18:00:00.000000Z",
+  "updated_by": "ex-11-kafka-markets-admin",
+  "spec": {
+    "running": false,
+    "max_records": 20000,
+    "rotate_s": 60,
+    "upload_delay_ms": 500,
+    "upload_queue": 2,
+    "quotes": true,
+    "group_protocol": "consumer",
+    "assignor": "range"
+  }
+}

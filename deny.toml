@@ -10,6 +10,9 @@ allow = [
   "Apache-2.0",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  # rustls-webpki, untrusted and AWS-LC: the S3 SDK's TLS (examples/11-kafka-markets
+  # lake-sink and console, K.4a). Permissive; owner-approved 2026-12-21.
+  "ISC",
   "MIT",
   "MIT-0",
   "Unicode-3.0",

@@ -11,12 +11,15 @@ labels:
 resources:
   - kafka-ca.yaml
   - market-sim.yaml
+  - lake-sink.yaml
+  - market-auditor.yaml
+  - pod-monitors.yaml
   - kafka-console.yaml
   - oauth2-proxy.yaml
   - httproute.yaml
   - network-policies.yaml
 images:
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
-    digest: sha256:493ed4e17dfd83ed1839e8e5b1f94f55b27fa9b5ee1b484476a63103e02fe3d9
+    digest: sha256:916b430031c13e83aa1e737eef592732409a284be979bea84b8614fbea15f2b0
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/kafka-console
-    digest: sha256:b63147b3c0c0f3f504bbe7f2b54b431743505bb7556bde62d05ba7e232644574
+    digest: sha256:c45dfc12f1066dff35e464c0d17335a016c4e35a829dddb15c96010053a3e287

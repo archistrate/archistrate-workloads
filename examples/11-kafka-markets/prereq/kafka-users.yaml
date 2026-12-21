@@ -6,7 +6,7 @@
 # assign-only readers (control, state, verification) still need `Describe` on
 # their reader group `ex11.<component>.reader`: librdkafka's assign() runs a
 # group handle that looks up the group coordinator. They never join or commit.
-# K.1 identities; lake-sink, Spark and lab-consumer arrive with K.4/K.5.
+# K.1 identities, lake-sink (K.4a); Spark and lab-consumer arrive with K.4b/K.5.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -71,8 +71,42 @@ spec:
       - resource: {type: cluster}
         operations: [Describe, DescribeConfigs]
 ---
-# The auditor (K.4): a read_committed reader; in K.1 it is the identity of the
-# "read-only component writes to trades" negative check.
+# lake-sink (K.4a, DESIGN §7.1): consumer group ex11.lake-sink (static
+# membership), and its control reader ex11.lake-sink.reader (assign only); poison
+# records go to each source topic's DLQ.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-lake-sink
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11.markets.trades.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.quotes.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.trades.v1.dlq, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: topic, name: ex11.markets.quotes.v1.dlq, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: topic, name: ex11.lab.control.v1, patternType: literal}
+        operations: [Read]
+      - resource: {type: topic, name: ex11.lab.state.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: group, name: ex11.lake-sink, patternType: prefix}
+        operations: [Read]
+---
+# The auditor (K.4a): a read_committed reader (assign, reader group
+# ex11.auditor.reader); it finds the start of the simulated day on the
+# instruments topic. In K.1 it is the identity of the "read-only component
+# writes to trades" negative check.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -90,6 +124,8 @@ spec:
       - resource: {type: topic, name: ex11.markets.quotes.v1, patternType: literal}
         operations: [Read, Describe]
       - resource: {type: topic, name: ex11.markets.bars.1m.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.instruments.v1, patternType: literal}
         operations: [Read, Describe]
       - resource: {type: topic, name: ex11.scratch., patternType: prefix}
         operations: [Read, Describe]
