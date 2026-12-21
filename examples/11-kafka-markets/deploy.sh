@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deploy example 11-kafka-markets (K.1: the generator, topics, identities and
-# harness). Idempotent. Overrides, written as the first control record:
+# harness; K.2: the Kafka console behind oauth2-proxy, its login client and
+# three throwaway users: viewer, admin, nobody). Idempotent. Overrides, written as the first control record:
 #   EX11_UNIVERSE (22-1000, ★100)  EX11_SPEED (1-60, ★10)  EX11_RATE (1-2000, ★200)  EX11_SEED (★42)
 # Re-running resets market-sim's spec to the Git defaults plus these overrides.
 set -euo pipefail
@@ -13,15 +14,21 @@ ex_require yq od
   || ex_die "namespace $EX_NAMESPACE is missing. It is a platform-owned application namespace (archistrate-platform ADR 0010): the Spark tier creates it."
 image="$(services_image)" || ex_die "the services image is not pinned: run scripts/images/pin.sh examples/$EX_NAME."
 ex_ok "image $image"
+console="$(console_image)" || ex_die "the console image is not pinned: run scripts/images/pin.sh examples/$EX_NAME."
+ex_ok "image $console"
 ex_repo_credential
 
 ex_log "Kafka identities (Keycloak clients + secrets)"
 ex_kc_login
 client_secrets_ensure
+console_secrets_ensure
 ex_prereq_apply
 ex_kafka_wait_ready kafkatopics
 ex_kafka_wait_ready kafkausers
 kc_clients_wait
+
+ex_log "Throwaway console users (passwords in Secret $EX_NAMESPACE/$CONSOLE_USERS_SECRET)"
+console_users_ensure
 
 ex_log "RustFS bucket $BUCKET and per-ServiceAccount policies"
 ex_rustfs_apply "$BUCKET" "${RUSTFS_GRANTS[@]}"
@@ -34,4 +41,4 @@ lab console-bff control --component market-sim --spec "$spec" --by "deploy.sh" >
 
 ex_app_apply
 ex_app_wait 600
-ex_log "Deployed $EX_NAME (spec $spec). Next: $(dirname "$0")/verify.sh"
+ex_log "Deployed $EX_NAME (spec $spec). Console: $EX11_CONSOLE_URL (users $(console_user viewer), $(console_user admin)). Next: $(dirname "$0")/verify.sh"

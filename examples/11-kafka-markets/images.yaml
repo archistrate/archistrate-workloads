@@ -13,3 +13,22 @@ images:
       - examples/11-kafka-markets/schemas
       - examples/11-kafka-markets/scripts/third-party-notices.sh
       - examples/11-kafka-markets/services.Dockerfile
+  # The console: Rust BFF + the built SPA. UI-only changes retag only this image.
+  - name: kafka-console
+    repository: ghcr.io/archistrate/workloads/examples/11-kafka-markets/kafka-console
+    context: .
+    dockerfile: examples/11-kafka-markets/console.Dockerfile
+    inputs:
+      - Cargo.toml
+      - Cargo.lock
+      - examples/11-kafka-markets/crates
+      - examples/11-kafka-markets/schemas
+      - examples/11-kafka-markets/scripts/third-party-notices.sh
+      - examples/11-kafka-markets/console/package.json
+      - examples/11-kafka-markets/console/package-lock.json
+      - examples/11-kafka-markets/console/index.html
+      - examples/11-kafka-markets/console/tsconfig.json
+      - examples/11-kafka-markets/console/vite.config.ts
+      - examples/11-kafka-markets/console/scripts
+      - examples/11-kafka-markets/console/src
+      - examples/11-kafka-markets/console.Dockerfile

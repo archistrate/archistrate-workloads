@@ -1,8 +1,10 @@
-# Default-deny ingress for the example's pods: nothing listens for other pods in
-# K.1 (the kubelet's probes are not subject to NetworkPolicy). Later steps add
-# the console route (K.2), metrics scrapes and Spark driver/executor traffic.
-# Egress stays open: Kafka, Keycloak and RustFS admit this namespace by name
-# (platform ADR 0010) and authorize per identity.
+# Default-deny ingress for the example's pods, then (kubelet probes are not
+# subject to NetworkPolicy):
+#   kafka-console-oauth2-proxy :4180 <- kgateway-system (the edge route)
+#   kafka-console              :8080 <- kafka-console-oauth2-proxy only
+# Later steps add metrics scrapes and Spark driver/executor traffic.
+# Egress stays open: Kafka, Keycloak, RustFS and Prometheus admit this
+# namespace by name (platform ADR 0010) and authorize per identity.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -10,3 +12,37 @@ metadata:
 spec:
   podSelector: {}
   policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka-console-oauth2-proxy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kafka-console-oauth2-proxy
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kgateway-system
+      ports:
+        - {protocol: TCP, port: 4180}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kafka-console
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kafka-console
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kafka-console-oauth2-proxy
+      ports:
+        - {protocol: TCP, port: 8080}

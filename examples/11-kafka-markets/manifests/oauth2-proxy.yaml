@@ -1,0 +1,91 @@
+# Keycloak sign-in in front of the console (D54, DESIGN §4.2), shaped like the
+# platform's oauth2-proxy-fronted UIs (e.g. jaeger-oauth2-proxy):
+#   browser -> kgateway (TLS, https://kafka-lab.kind.archistrate.dev)
+#     -> kafka-console-oauth2-proxy :4180 (client ex-11-kafka-markets-console)
+#     -> kafka-console :8080 (re-validates the forwarded access token)
+# Only users with realm role kafka-viewer or kafka-admin (groups kafka-viewers,
+# kafka-admins) get past it; everyone else gets 403. The client secret and the
+# cookie secret are in Secret kafka-console-oauth2-proxy (created by deploy.sh).
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-console-oauth2-proxy
+spec:
+  selector:
+    app.kubernetes.io/name: kafka-console-oauth2-proxy
+  ports:
+    - {name: http, port: 4180, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-console-oauth2-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kafka-console-oauth2-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kafka-console-oauth2-proxy
+        app.kubernetes.io/part-of: ex-11-kafka-markets
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: oauth2-proxy
+          # The platform's mirrored oauth2-proxy (archistrate-platform images/agentgateway/images.yaml).
+          image: ghcr.io/archistrate/images/oauth2-proxy:v7.6.0
+          env:
+            - {name: OAUTH2_PROXY_PROVIDER, value: oidc}
+            # Resolved in-cluster via the CoreDNS rewrite to the gateway.
+            - {name: OAUTH2_PROXY_OIDC_ISSUER_URL, value: "https://iam.kind.archistrate.dev/realms/platform"}
+            - {name: OAUTH2_PROXY_REDIRECT_URL, value: "https://kafka-lab.kind.archistrate.dev/oauth2/callback"}
+            - {name: OAUTH2_PROXY_UPSTREAMS, value: "http://kafka-console:8080/"}
+            - {name: OAUTH2_PROXY_HTTP_ADDRESS, value: "0.0.0.0:4180"}
+            - {name: OAUTH2_PROXY_EMAIL_DOMAINS, value: "*"}
+            # microprofile-jwt carries realm roles in the `groups` claim.
+            - {name: OAUTH2_PROXY_SCOPE, value: "openid profile email microprofile-jwt"}
+            - {name: OAUTH2_PROXY_OIDC_GROUPS_CLAIM, value: groups}
+            - {name: OAUTH2_PROXY_ALLOWED_GROUPS, value: "kafka-viewer,kafka-admin"}
+            - {name: OAUTH2_PROXY_CODE_CHALLENGE_METHOD, value: S256}
+            # The BFF gets the access token (X-Forwarded-Access-Token); none reaches the browser.
+            - {name: OAUTH2_PROXY_PASS_ACCESS_TOKEN, value: "true"}
+            # Refresh before Keycloak's 5-minute access tokens expire.
+            - {name: OAUTH2_PROXY_COOKIE_REFRESH, value: 4m}
+            - {name: OAUTH2_PROXY_COOKIE_SECURE, value: "true"}
+            - {name: OAUTH2_PROXY_COOKIE_NAME, value: _ex11_kafka_console}
+            - {name: OAUTH2_PROXY_REVERSE_PROXY, value: "true"}
+            - {name: OAUTH2_PROXY_SKIP_PROVIDER_BUTTON, value: "true"}
+            - {name: OAUTH2_PROXY_SILENCE_PING_LOGGING, value: "true"}
+            - name: OAUTH2_PROXY_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: kafka-console-oauth2-proxy, key: client-id}}
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: kafka-console-oauth2-proxy, key: client-secret}}
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom: {secretKeyRef: {name: kafka-console-oauth2-proxy, key: cookie-secret}}
+            # Also trust the per-machine local kind CA (trust-manager Bundle kind-gateway-ca).
+            - {name: SSL_CERT_DIR, value: "/etc/ssl/certs:/etc/archistrate/gateway-ca"}
+          ports:
+            - {name: http, containerPort: 4180}
+          readinessProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: gateway-ca, mountPath: /etc/archistrate/gateway-ca, readOnly: true}
+      volumes:
+        - {name: gateway-ca, configMap: {name: kind-gateway-ca, optional: true}}

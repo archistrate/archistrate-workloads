@@ -14,6 +14,8 @@ source "$LIB/kafka.sh"
 source "$LIB/rustfs.sh"
 # shellcheck source=../_lib/leftovers.sh
 source "$LIB/leftovers.sh"
+# shellcheck source=../_lib/oidc.sh
+source "$LIB/oidc.sh"
 
 ex_init "$(dirname "${BASH_SOURCE[0]}")"
 
@@ -35,6 +37,7 @@ reader_group() {
 }
 
 IMAGE_REPO="ghcr.io/archistrate/workloads/examples/11-kafka-markets/services"
+CONSOLE_IMAGE_REPO="ghcr.io/archistrate/workloads/examples/11-kafka-markets/kafka-console"
 JOB_CA_SECRET="ex11-lab-kafka-ca"
 BUCKET="$EX_NAMESPACE"
 # RustFS policies per ServiceAccount (DESIGN §4.3); the SAs arrive with K.2-K.5.
@@ -42,13 +45,15 @@ RUSTFS_GRANTS=("lake-sink raw/:rw" "spark checkpoints/:rw raw/:ro" "kafka-consol
 RUSTFS_SAS=(lake-sink spark kafka-console)
 KAFKA_TOPICS_FILE="$EX_DIR/prereq/kafka-topics.yaml"
 
-# services_image: the pinned image (repo@digest) from manifests/kustomization.yaml.
-services_image() {
+# pinned_image <repo>: the pinned image (repo@digest) from manifests/kustomization.yaml.
+pinned_image() {
   local digest
-  digest="$(yq -r ".images[]? | select(.name == \"$IMAGE_REPO\") | .digest // \"\"" "$EX_DIR/manifests/kustomization.yaml")"
+  digest="$(yq -r ".images[]? | select(.name == \"$1\") | .digest // \"\"" "$EX_DIR/manifests/kustomization.yaml")"
   [[ -n "$digest" ]] || return 1
-  printf '%s@%s\n' "$IMAGE_REPO" "$digest"
+  printf '%s@%s\n' "$1" "$digest"
 }
+services_image() { pinned_image "$IMAGE_REPO"; }
+console_image() { pinned_image "$CONSOLE_IMAGE_REPO"; }
 
 new_secret() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
 
@@ -104,4 +109,62 @@ control_spec() {
     + (if $s == "" then {} else {speed: ($s | tonumber)} end)
     + (if $r == "" then {} else {rate: ($r | tonumber)} end)
     + (if $seed == "" then {} else {seed: ($seed | tonumber)} end)'
+}
+
+# ---- The console (K.2, DESIGN §4.2) -------------------------------------------
+# Login client (oauth2-proxy): its secret goes into `keycloak` (the CR's
+# secretRef) and, with the cookie secret, into Secret kafka-console-oauth2-proxy.
+CONSOLE_CLIENT="$EX_APP-console"
+CONSOLE_PROXY_SECRET="kafka-console-oauth2-proxy"
+: "${EX11_CONSOLE_URL:=https://kafka-lab.kind.archistrate.dev}"
+# Throwaway users: <role> -> groups. Passwords in Secret console-users (key = role).
+CONSOLE_USERS=(viewer admin nobody)
+console_user() { printf '%s-%s' "$EX_APP" "$1"; }
+console_user_groups() {
+  case "$1" in
+    viewer) echo kafka-viewers ;;
+    admin) echo kafka-admins ;;
+    nobody) echo "" ;;
+  esac
+}
+CONSOLE_USERS_SECRET="console-users"
+
+# console_secrets_ensure: keep existing secrets, create missing ones.
+console_secrets_ensure() {
+  local secret cookie
+  secret="$(kubectl -n "$EX_NAMESPACE" get secret "$CONSOLE_PROXY_SECRET" -o jsonpath='{.data.client-secret}' 2>/dev/null | base64 -d || true)"
+  cookie="$(kubectl -n "$EX_NAMESPACE" get secret "$CONSOLE_PROXY_SECRET" -o jsonpath='{.data.cookie-secret}' 2>/dev/null | base64 -d || true)"
+  [[ -n "$secret" ]] || secret="$(new_secret)"
+  # oauth2-proxy needs a 16-, 24- or 32-byte cookie secret: 32 hex characters.
+  [[ -n "$cookie" ]] || cookie="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  kubectl -n "$EX_NAMESPACE" create secret generic "$CONSOLE_PROXY_SECRET" \
+    --from-literal=client-id="$CONSOLE_CLIENT" --from-literal=client-secret="$secret" \
+    --from-literal=cookie-secret="$cookie" --dry-run=client -o yaml \
+    | kubectl label --local -f - "$EX_SELECTOR" -o yaml | kubectl apply -f - >/dev/null
+  kubectl -n "$EX_KC_NAMESPACE" create secret generic "$CONSOLE_CLIENT-oidc-client" \
+    --from-literal=client-secret="$secret" --dry-run=client -o yaml \
+    | kubectl label --local -f - "$EX_SELECTOR" -o yaml | kubectl apply -f - >/dev/null
+  ex_ok "client $CONSOLE_CLIENT: secret in $EX_KC_NAMESPACE and $EX_NAMESPACE/$CONSOLE_PROXY_SECRET"
+}
+
+# console_password <role>: the stored password, empty if absent.
+console_password() {
+  kubectl -n "$EX_NAMESPACE" get secret "$CONSOLE_USERS_SECRET" -o jsonpath="{.data.$1}" 2>/dev/null | base64 -d || true
+}
+
+# console_users_ensure: the three throwaway users with their stored (or new) passwords.
+console_users_ensure() {
+  local role args=() password groups
+  for role in "${CONSOLE_USERS[@]}"; do
+    password="$(console_password "$role")"
+    [[ -n "$password" ]] || password="$(new_secret)"
+    args+=(--from-literal="$role=$password")
+  done
+  kubectl -n "$EX_NAMESPACE" create secret generic "$CONSOLE_USERS_SECRET" "${args[@]}" --dry-run=client -o yaml \
+    | kubectl label --local -f - "$EX_SELECTOR" -o yaml | kubectl apply -f - >/dev/null
+  for role in "${CONSOLE_USERS[@]}"; do
+    groups="$(console_user_groups "$role")"
+    # shellcheck disable=SC2086  # empty for `nobody`: no group
+    ex_kc_user_ensure "$(console_user "$role")" "$(console_password "$role")" $groups
+  done
 }
