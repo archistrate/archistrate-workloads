@@ -369,7 +369,7 @@ Feature checklist for the Cluster area against Kafbat UI, AKHQ and Redpanda Cons
 | Live tail | ✓ / ✓ / ✓ | ✓ SSE; `assign` without a group, so no offsets move. A bounded buffer (★ 1,000) drops and counts. ★ 3 tails per user | K.2b |
 | Consumer groups: members, assignment, lag per partition and over time, protocol (classic/consumer) | ✓ / ✓ / ✓ | ✓ (`DescribeConsumerGroups`, `ListConsumerGroupOffsets`; history from Kafka Exporter) | K.2b |
 | **Event timeline** (rebalances with revoked/assigned partitions, joins, leaves, crashes, commits, run progress) and **live lag** sampled every 2 s from the Admin API, so a one-minute experiment has a curve (Prometheus keeps the long history at its scrape interval) | partial / – / partial | ✓ from `ex11.lab.events.v1`, with markers for Lab actions | K.4 |
-| Schema view | registry / registry / registry | the topic's JSON Schema from Git (ConfigMap) | K.2b |
+| Schema view | registry / registry / registry | the topic's JSON Schema from Git, compiled into the BFF: the same text the components validate with (no ConfigMap). Each record is checked against the schema its `ce_dataschema` header names | K.2b |
 | ACLs (read-only) | ✓ / ✓ / ✓ | `ex11.` ACLs from the `KafkaUser` CRs | K.2b |
 | Quotas (read-only) | ✓ / – / ✓ | the `KafkaUser` quotas | K.3 |
 | Create/delete topic, alter config, add partitions | ✓ / ✓ / ✓ | `ex11.scratch.*` only. Adding partitions warns that the key → partition mapping changes | K.3 |
@@ -389,6 +389,18 @@ replica sizes and partition rates come from Prometheus (P8). Two things the lab 
   `topic="ex11_markets_trades_v1"`. This is why Kafka warns that topic names differing only in `.` and `_` collide
   in metrics;
 * the controller id in a metadata response changes between calls: under KRaft it names a random broker.
+
+**Messages, tails and groups (K.2b, found in the build).**
+* The group calls (ListConsumerGroups, DescribeConsumerGroups, ListConsumerGroupOffsets) go through `rdkafka-sys`
+  in `ex11-common::groups`: the classic path can't describe **consumer-protocol** (KIP-848) groups, and
+  `ex11-lab list`/`cleanup` need to see them too. Consumer groups report the `uniform` assignor and a target
+  assignment; classic ones the client's `range`.
+* Kafka Exporter's series keep the real topic name (`topic="ex11.markets.trades.v1"`), unlike the reporter's.
+* Envoy's default route timeout (15 s) would cut a live tail, so tails have their own path, `/api/tail/{topic}`,
+  with a 960 s timeout on the HTTPRoute; the BFF ends a tail after 15 minutes. oauth2-proxy's upstream timeout only
+  bounds the response headers.
+* Browsing defaults to `read_committed` (the lab has transactional producers); `isolation=uncommitted` shows open
+  and aborted transactions' records.
 
 ### 5.1 Lab area
 
