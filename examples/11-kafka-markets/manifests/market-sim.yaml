@@ -1,0 +1,92 @@
+# market-sim: the deterministic market-data generator (DESIGN §3.1). One
+# instance (a StatefulSet: the stable name market-sim-0 is its producer_id,
+# transactional.id suffix and state key; a rolling update never overlaps two).
+# Its live spec comes from ex11.lab.control.v1; at start it resumes from its
+# checkpoint in ex11.lab.state.v1. Kafka: OAUTHBEARER (OIDC client credentials,
+# client ex-11-kafka-markets-market-sim) on the `internal` listener; the client
+# secret is created by deploy.sh (Secret kafka-client-market-sim, not synced).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: market-sim
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: market-sim
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: market-sim
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: market-sim
+spec:
+  serviceName: market-sim
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: market-sim
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: market-sim
+        app.kubernetes.io/part-of: ex-11-kafka-markets
+    spec:
+      serviceAccountName: market-sim
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: market-sim
+          image: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
+          args: ["--sink", "kafka"]
+          env:
+            - name: EX11_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: EX11_LOG_FORMAT, value: json}
+            - {name: EX11_HTTP_ADDR, value: "0.0.0.0:8080"}
+            - {name: EX11_KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9096"}
+            - {name: EX11_KAFKA_CA, value: /etc/ex11/kafka-ca/ca.crt}
+            # The public issuer: it resolves in-cluster through the CoreDNS rewrite (ADR 0003).
+            - name: EX11_OIDC_TOKEN_ENDPOINT
+              value: https://iam.kind.archistrate.dev/realms/platform/protocol/openid-connect/token
+            # kind: the token endpoint may be signed by the per-machine local CA (else Let's Encrypt).
+            - {name: EX11_HTTPS_EXTRA_CA, value: /etc/archistrate/gateway-ca/ca.crt}
+            - name: EX11_OIDC_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: kafka-client-market-sim, key: client-id}}
+            - name: EX11_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: kafka-client-market-sim, key: client-secret}}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 400m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka-ca, mountPath: /etc/ex11/kafka-ca, readOnly: true}
+            - {name: gateway-ca, mountPath: /etc/archistrate/gateway-ca, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: kafka-ca, secret: {secretName: kafka-cluster-ca}}
+        - {name: gateway-ca, configMap: {name: kind-gateway-ca, optional: true}}

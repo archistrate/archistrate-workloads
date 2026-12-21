@@ -31,6 +31,8 @@ Each `examples/<NN-name>/` has `deploy.sh`, `verify.sh`, `teardown.sh`, `README.
 | `argocd.sh` | repo credential, `ex_app_apply` / `ex_app_wait` / `ex_app_delete` |
 | `keycloak.sh` | kcadm in the Keycloak pod, realm roles, service-account grants, throwaway users, the platform's realm sync |
 | `registry.sh` | Agent Registry `/v0/apply` and delete, leftover check |
+| `kafka.sh` | wait for `KafkaTopic`/`KafkaUser` readiness, copy the Strimzi CA, run a Kafka client Job as a given identity |
+| `rustfs.sh` | an example's RustFS bucket and per-ServiceAccount policies (create, delete, leftovers) via an `rc` pod |
 | `kagent.sh` | invoke an Agent and list/delete sessions as a user (platform `scripts/kagent/`), unauthenticated probe |
 | `substrate.sh` | read-only `kubectl ate` as `substrate-admin` (short-lived token); an Agent's actors, templates and tags |
 | `leftovers.sh` | `ex_leftovers`: no labelled object may survive teardown |
@@ -44,7 +46,15 @@ negative checks; `teardown.sh` ends with the leftover check.
 ```bash
 scripts/lint.sh                    # shellcheck + yamllint
 scripts/render.sh kind dev prod    # render units and examples per env, then kubeconform
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cargo deny check licenses sources  # the license allow-list (deny.toml)
 ```
+
+Images ([ADR 0002](docs/adr/0002-workload-images.md)): a unit's `images.yaml` lists each image's input paths. A push
+builds them (`.github/workflows/images.yml`, native amd64 + arm64, tag `inputs-<hash>`); then
+`scripts/images/pin.sh <dir>` writes the digest into `<dir>/manifests/kustomization.yaml`. Commit the pin: CI's
+`images` job (`scripts/images/check.sh`) fails until it matches the inputs, and when a Dockerfile `COPY`s a path
+that isn't an input.
 
 ## Live clusters
 

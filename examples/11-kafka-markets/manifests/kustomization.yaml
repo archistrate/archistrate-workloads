@@ -1,0 +1,17 @@
+# Synced by Argo CD Application ex-11-kafka-markets (project `examples`) into
+# the platform-owned namespace ex-11-kafka-markets. Images are pinned by digest
+# (scripts/images/pin.sh examples/11-kafka-markets; docs/adr/0002-workload-images.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-11-kafka-markets
+labels:
+  - pairs:
+      examples.platform.archistrate.dev/name: 11-kafka-markets
+    includeTemplates: true
+resources:
+  - kafka-ca.yaml
+  - market-sim.yaml
+  - network-policies.yaml
+images:
+  - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
+    digest: sha256:20f2e71df24c755ffa2b6dcc24954934e4271aee793a196e8089dd28fda9c72d

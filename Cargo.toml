@@ -1,0 +1,46 @@
+# Rust workspace of archistrate-workloads (platform plan §3.2). CI runs fmt,
+# clippy, tests and cargo-deny (licenses) on it. Members are the Rust crates of
+# units and examples; each image declares its input paths in an images.yaml
+# (docs/adr/0002-workload-images.md).
+[workspace]
+resolver = "3"
+members = ["examples/11-kafka-markets/crates/*"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.88"
+publish = false
+repository = "https://github.com/archistrate/archistrate-workloads"
+
+[workspace.dependencies]
+ex11-common = { path = "examples/11-kafka-markets/crates/ex11-common" }
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+jsonschema = { version = "0.67", default-features = false }
+rand = { version = "0.10", default-features = false }
+rand_chacha = { version = "0.10", default-features = false }
+rand_distr = { version = "0.6", default-features = false, features = ["std_math"] }
+# librdkafka, built from source and linked statically (workloads ADR 0003).
+rdkafka = { version = "0.40", default-features = false, features = ["cmake-build", "ssl-vendored", "curl-static", "zstd", "libz-static", "tokio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+
+# The statistical tests draw millions of numbers; optimise the RNG crates in test builds.
+[profile.dev.package.rand_chacha]
+opt-level = 3
+[profile.dev.package.rand_distr]
+opt-level = 3
+[profile.dev.package.rand]
+opt-level = 3

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Tear down example 11-kafka-markets and prove nothing is left. Idempotent.
+# Order (DESIGN §10): the BFF's Kafka identity is deleted last but one, because
+# it is needed to clean up and to prove the cleanup.
+#   1. SparkApplications the console created (K.5+)
+#   2. the Application (cascade): market-sim stops
+#   3. as the BFF: delete consumer groups ex11.* and topics ex11.scratch.*
+#   4. delete the KafkaTopics, then list until ex11.* is empty
+#   5. the RustFS bucket and policies
+#   6. KafkaUsers, Keycloak clients, secrets, Argo CD's Role
+#   7. leftover check (labelled objects + Keycloak clients, RustFS, Kafka topics)
+# Known residue: transactional ids expire after transactional.id.expiration.ms (7 days).
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname "$0")/lib.sh"
+
+ex_guard
+ex_require yq od
+ex_kc_login
+
+if kubectl get crd sparkapplications.spark.apache.org >/dev/null 2>&1; then
+  ex_log "Deleting SparkApplications ($EX_SELECTOR)"
+  kubectl -n "$EX_NAMESPACE" delete sparkapplications.spark.apache.org -l "$EX_SELECTOR" \
+    --ignore-not-found --wait=true --timeout="${EX_TIMEOUT}s" >/dev/null
+fi
+
+ex_app_delete
+
+KAFKA_LEFTOVERS=""
+bff_usable() {
+  services_image >/dev/null \
+    && kubectl -n "$EX_NAMESPACE" get secret "$(ns_secret console-bff)" >/dev/null 2>&1 \
+    && kubectl -n "$EX_KAFKA_NAMESPACE" get kafkauser "$(client_id console-bff)" >/dev/null 2>&1
+}
+if bff_usable; then
+  ex_kafka_ca_secret "$JOB_CA_SECRET"
+  ex_log "Deleting consumer groups ex11.* and topics ex11.scratch.* (as $(client_id console-bff))"
+  lab console-bff cleanup --groups ex11. --topics ex11.scratch. >&2 || ex_die "Kafka cleanup failed (job log above)."
+  ex_log "Deleting the KafkaTopics"
+  kubectl delete -f "$KAFKA_TOPICS_FILE" --ignore-not-found --wait=true --timeout="${EX_TIMEOUT}s" >/dev/null
+  deadline=$((SECONDS + EX_TIMEOUT))
+  while :; do
+    listing="$(lab console-bff list --prefix ex11.)" || ex_die "listing ex11.* failed: $listing"
+    KAFKA_LEFTOVERS="$(sed -n 's/^ *\(topic\|group\) /kafka \1 /p' <<<"$listing")"
+    [[ -z "$KAFKA_LEFTOVERS" ]] && { ex_ok "Kafka lists no ex11.* topics or groups"; break; }
+    (( SECONDS < deadline )) || break
+    sleep 5
+  done
+else
+  ex_warn "the console BFF's Kafka identity is gone: deleting the KafkaTopics without the Kafka-side check."
+  kubectl delete -f "$KAFKA_TOPICS_FILE" --ignore-not-found --wait=true --timeout="${EX_TIMEOUT}s" >/dev/null
+fi
+
+ex_log "Deleting the RustFS bucket $BUCKET and its policies"
+ex_rustfs_delete "$BUCKET" "${RUSTFS_SAS[@]}"
+
+ex_prereq_delete
+for ns in "$EX_NAMESPACE" "$EX_KC_NAMESPACE"; do
+  kubectl -n "$ns" delete secret -l "$EX_SELECTOR" --ignore-not-found >/dev/null
+done
+ex_ok "client secrets deleted"
+
+# Out-of-cluster state: Keycloak clients (the operator deletes them with the CR),
+# the RustFS bucket and policies, Kafka topics and groups seen in step 4, and any
+# pod in the namespace (the platform owns the namespace and its spark SA).
+ex_extra_leftovers() {
+  local c
+  for c in "${COMPONENTS[@]}"; do
+    [[ -z "$(ex_kcadm get clients -r "$EX_KC_REALM" -q clientId="$(client_id "$c")" --fields clientId --format csv --noquotes)" ]] \
+      || echo "keycloak client $(client_id "$c")"
+  done
+  ex_kc_example_roles
+  ex_rustfs_leftovers "$BUCKET" "${RUSTFS_SAS[@]}"
+  [[ -z "$KAFKA_LEFTOVERS" ]] || printf '%s\n' "$KAFKA_LEFTOVERS"
+  kubectl -n "$EX_NAMESPACE" get pods -o name | sed 's/^/kubernetes /'
+}
+ex_leftovers

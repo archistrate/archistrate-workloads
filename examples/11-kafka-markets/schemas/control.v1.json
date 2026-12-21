@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/control.v1.json",
+  "title": "ex11 lab control v1",
+  "description": "Desired state of a lab component (compacted topic ex11.lab.control.v1). Key <component> holds its spec (kind spec), key <component>/run/<run-id> a bounded run (kind run). A missing spec field means the Git default. Written by the console's Lab area (K.3) and deploy.sh.",
+  "type": "object",
+  "required": ["component", "kind", "generation", "updated_at", "updated_by", "spec"],
+  "properties": {
+    "component": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "kind": {"enum": ["spec", "run"]},
+    "generation": {"type": "integer", "minimum": 0},
+    "updated_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "updated_by": {"type": "string", "minLength": 1, "maxLength": 256},
+    "spec": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"required": ["component", "kind"], "properties": {"component": {"const": "market-sim"}, "kind": {"const": "spec"}}},
+      "then": {"properties": {"spec": {"$ref": "#/$defs/market_sim_spec"}}}
+    },
+    {
+      "if": {"required": ["component", "kind"], "properties": {"component": {"const": "market-sim"}, "kind": {"const": "run"}}},
+      "then": {"properties": {"spec": {"$ref": "#/$defs/market_sim_run"}}}
+    }
+  ],
+  "$defs": {
+    "seed": {"type": "integer", "minimum": 0, "maximum": 9007199254740991, "title": "Seed",
+             "description": "Fixes the universe and every random draw. A change restarts the market at start_date on the next simulated day."},
+    "universe": {"type": "integer", "minimum": 22, "maximum": 1000, "title": "Universe",
+                 "description": "Number of instruments (at least 2 per sector). Applies at the next simulated day; growing keeps the existing names."},
+    "delivery": {"enum": ["at-most-once", "at-least-once", "idempotent", "transactional"], "title": "Delivery mode",
+                 "description": "acks=0 / acks=all without idempotence / acks=all + idempotence / transactions (DESIGN 3.1)."},
+    "acks": {"enum": ["0", "1", "all"], "title": "acks override",
+             "description": "Only with idempotence off (at-most-once, at-least-once)."},
+    "linger_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "title": "linger.ms"},
+    "partitioner": {"enum": ["murmur2_random", "sector"], "title": "Partitioner",
+                    "description": "murmur2_random = Java's default partitioner; sector = partition by sector."},
+    "key_mode": {"enum": ["security_id", "none"], "title": "Key",
+                 "description": "none = null keys (the sticky partitioner spreads one security over every partition)."},
+    "market_sim_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "running": {"type": "boolean", "title": "Running", "description": "Produce the continuous stream."},
+        "universe": {"$ref": "#/$defs/universe"},
+        "speed": {"type": "number", "minimum": 1, "maximum": 60, "title": "Speed",
+                  "description": "Simulated seconds per wall second. Pacing only: a simulated day has the same events at any speed."},
+        "rate": {"type": "number", "minimum": 1, "maximum": 2000, "title": "Rate",
+                 "description": "Events per wall second at the reference speed (10x). The wall rate scales with speed."},
+        "seed": {"$ref": "#/$defs/seed"},
+        "delivery": {"$ref": "#/$defs/delivery"},
+        "acks": {"$ref": "#/$defs/acks"},
+        "linger_ms": {"$ref": "#/$defs/linger_ms"},
+        "partitioner": {"$ref": "#/$defs/partitioner"},
+        "key_mode": {"$ref": "#/$defs/key_mode"},
+        "skew": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "title": "Skew",
+          "properties": {
+            "mode": {"enum": ["none", "hot-key", "sector"]},
+            "hot_share": {"type": "number", "minimum": 0, "maximum": 0.95,
+                          "description": "Share of trades and quotes that go to the hot key (or hot sector)."}
+          }
+        },
+        "late_pct": {"type": "number", "minimum": 0, "maximum": 100, "title": "Late events (%)"},
+        "late_max_s": {"type": "integer", "minimum": 1, "maximum": 3600, "title": "Maximum lateness (s)"},
+        "ooo_pct": {"type": "number", "minimum": 0, "maximum": 100, "title": "Out-of-order events (%)"},
+        "poison_pct": {"type": "number", "minimum": 0, "maximum": 100, "title": "Poison records (%)"},
+        "trade_share": {"type": "number", "minimum": 0.05, "maximum": 0.5, "title": "Trade share",
+                        "description": "Share of events that are trades (each trade also refreshes its quote)."}
+      }
+    },
+    "market_sim_run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "target"],
+      "properties": {
+        "count": {"type": "integer", "minimum": 1, "maximum": 10000000, "title": "Events"},
+        "target": {"type": "string", "pattern": "^ex11\\.(markets|scratch)\\.[a-z0-9][a-z0-9._-]*$", "title": "Target topic"},
+        "seed": {"$ref": "#/$defs/seed"},
+        "universe": {"$ref": "#/$defs/universe"},
+        "pace": {"oneOf": [{"const": "max"}, {"type": "number", "minimum": 1, "maximum": 20000}], "title": "Pace",
+                 "description": "max, or wall-clock events per second."},
+        "key_mode": {"$ref": "#/$defs/key_mode"},
+        "delivery": {"$ref": "#/$defs/delivery"},
+        "acks": {"$ref": "#/$defs/acks"},
+        "linger_ms": {"$ref": "#/$defs/linger_ms"},
+        "partitioner": {"$ref": "#/$defs/partitioner"}
+      }
+    }
+  }
+}

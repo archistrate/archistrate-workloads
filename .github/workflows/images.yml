@@ -1,0 +1,126 @@
+# ---------------------------------------------------------------------------
+# Build workload images natively for amd64 and arm64 and push them to GHCR
+# (docs/adr/0002-workload-images.md). Runs on every branch push.
+#
+#   plan   images.yaml files -> images whose inputs-<hash> tag doesn't exist yet
+#   build  one job per image x arch on a native runner (no QEMU); pushes by digest
+#          with an SBOM and max provenance
+#   merge  publishes the manifest list under the immutable inputs tag
+#
+# Nothing is ever retagged: a tag that exists is skipped, so main reuses the
+# branch's images after a squash merge. Pinning the digest is a human step
+# (scripts/images/pin.sh); ci.yml's `images` job checks it. Only GITHUB_TOKEN.
+# Org policy allows actions/* and docker/setup-buildx-action, so builds use the
+# docker CLI directly.
+# ---------------------------------------------------------------------------
+name: images
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - id: plan
+        name: Images to build
+        run: |
+          set -euo pipefail
+          matrix="$(scripts/images/plan.sh)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "$matrix" | jq .
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    strategy:
+      fail-fast: true
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        arch:
+          - {name: amd64, runner: ubuntu-24.04}
+          - {name: arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.arch.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build and push by digest
+        env:
+          REPOSITORY: ${{ matrix.image.repository }}
+          CONTEXT: ${{ matrix.image.context }}
+          DOCKERFILE: ${{ matrix.image.dockerfile }}
+          ARCH: ${{ matrix.arch.name }}
+        run: |
+          set -euo pipefail
+          docker buildx build "$CONTEXT" \
+            --file "$DOCKERFILE" \
+            --platform "linux/$ARCH" \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" \
+            --sbom=true \
+            --provenance=mode=max \
+            --output "type=image,name=$REPOSITORY,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file /tmp/metadata.json
+          digest="$(jq -r '."containerimage.digest"' /tmp/metadata.json)"
+          echo "pushed $REPOSITORY@$digest ($ARCH)"
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${digest#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.image.name }}-${{ strategy.job-index }}-${{ matrix.arch.name }}
+          path: /tmp/digests/*
+          retention-days: 1
+          if-no-files-found: error
+
+  merge:
+    needs: [plan, build]
+    strategy:
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-${{ matrix.image.name }}-*
+          path: /tmp/digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Publish the manifest list under the inputs tag
+        env:
+          REPOSITORY: ${{ matrix.image.repository }}
+          TAG: ${{ matrix.image.tag }}
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "$REPOSITORY:$TAG" >/dev/null 2>&1; then
+            echo "$REPOSITORY:$TAG already exists (another branch with the same inputs); tags are immutable."
+            exit 0
+          fi
+          cd /tmp/digests
+          count="$(ls | wc -l)"
+          [ "$count" -eq 2 ] || { echo "::error::expected 2 arch digests, got $count"; exit 1; }
+          # shellcheck disable=SC2046
+          docker buildx imagetools create -t "$REPOSITORY:$TAG" $(printf "$REPOSITORY@sha256:%s " *)
+          docker buildx imagetools inspect "$REPOSITORY:$TAG"
+          digest="$(docker buildx imagetools inspect "$REPOSITORY:$TAG" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "### $REPOSITORY:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$digest\` — pin it with \`scripts/images/pin.sh\`" >> "$GITHUB_STEP_SUMMARY"

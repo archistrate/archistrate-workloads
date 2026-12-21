@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/state.v1.json",
+  "title": "ex11 lab state v1",
+  "description": "Observed state of a lab component (compacted topic ex11.lab.state.v1). Keys: <component>/<instance> (kind status), <component>/<instance>/day (kind day: what a restart replays from), <component>/run/<run-id> (kind run). Consumers ignore unknown fields.",
+  "type": "object",
+  "required": ["component", "instance", "updated_at", "kind"],
+  "properties": {
+    "component": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "instance": {"type": "string", "minLength": 1, "maxLength": 128},
+    "updated_at": {"$ref": "#/$defs/time"},
+    "kind": {"enum": ["status", "day", "run"]}
+  },
+  "allOf": [
+    {"if": {"required": ["kind"], "properties": {"kind": {"const": "status"}}}, "then": {"$ref": "#/$defs/status"}},
+    {"if": {"required": ["kind"], "properties": {"kind": {"const": "day"}}}, "then": {"$ref": "#/$defs/day"}},
+    {"if": {"required": ["kind"], "properties": {"kind": {"const": "run"}}}, "then": {"$ref": "#/$defs/run"}}
+  ],
+  "$defs": {
+    "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "phase": {"enum": ["starting", "running", "night", "stopped", "done", "failed", "cancelled", "error"]},
+    "position": {
+      "type": "object",
+      "required": ["sim_date", "step"],
+      "properties": {
+        "sim_date": {"$ref": "#/$defs/date"},
+        "step": {"type": "integer", "minimum": 0},
+        "sim_time": {"$ref": "#/$defs/time"}
+      }
+    },
+    "status": {
+      "required": ["observed_generation", "phase", "effective"],
+      "properties": {
+        "observed_generation": {"type": "integer", "minimum": 0},
+        "phase": {"$ref": "#/$defs/phase"},
+        "effective": {"type": "object"},
+        "config_hash": {"type": "string", "pattern": "^[0-9a-f]{16,64}$"},
+        "position": {"$ref": "#/$defs/position"},
+        "checkpoint": {"$ref": "#/$defs/position"},
+        "rates": {
+          "type": "object",
+          "required": ["events_per_s", "trades_per_s", "quotes_per_s"],
+          "properties": {
+            "events_per_s": {"type": "number", "minimum": 0},
+            "trades_per_s": {"type": "number", "minimum": 0},
+            "quotes_per_s": {"type": "number", "minimum": 0}
+          }
+        },
+        "totals": {
+          "type": "object",
+          "required": ["trades", "quotes", "instruments", "poison", "delivery_errors"],
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "pending": {"type": "object"},
+        "message": {"type": "string", "maxLength": 1024}
+      }
+    },
+    "day": {
+      "required": ["sim_date", "seed", "universe", "open_px", "segments"],
+      "properties": {
+        "sim_date": {"$ref": "#/$defs/date"},
+        "seed": {"type": "integer", "minimum": 0},
+        "universe": {"type": "integer", "minimum": 1},
+        "open_px": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}},
+        "segments": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["from_step", "params"],
+            "properties": {"from_step": {"type": "integer", "minimum": 0}, "params": {"type": "object"}}
+          }
+        }
+      }
+    },
+    "run": {
+      "required": ["run_id", "target", "count", "published", "delivered", "phase", "started_at"],
+      "properties": {
+        "run_id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"},
+        "target": {"type": "string", "pattern": "^ex11\\."},
+        "count": {"type": "integer", "minimum": 1},
+        "published": {"type": "integer", "minimum": 0},
+        "delivered": {"type": "integer", "minimum": 0},
+        "phase": {"$ref": "#/$defs/phase"},
+        "started_at": {"$ref": "#/$defs/time"},
+        "finished_at": {"$ref": "#/$defs/time"},
+        "message": {"type": "string", "maxLength": 1024}
+      }
+    }
+  }
+}

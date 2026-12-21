@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/audit.v1.json",
+  "title": "ex11 lab audit v1",
+  "description": "One admin action of the Kafka console (topic ex11.lab.audit.v1, key = the target resource; K.3). Consumers ignore unknown fields.",
+  "type": "object",
+  "required": ["at", "sub", "username", "roles", "action", "target", "result"],
+  "properties": {
+    "at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "sub": {"type": "string", "minLength": 1},
+    "username": {"type": "string", "minLength": 1},
+    "roles": {"type": "array", "items": {"type": "string"}},
+    "action": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "target": {"type": "string", "minLength": 1},
+    "parameters": {"type": "object"},
+    "before": {},
+    "after": {},
+    "result": {"enum": ["ok", "error", "denied"]},
+    "message": {"type": "string", "maxLength": 4096}
+  }
+}

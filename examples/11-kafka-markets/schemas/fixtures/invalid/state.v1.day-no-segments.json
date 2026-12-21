@@ -1,0 +1,15 @@
+{
+  "component": "market-sim",
+  "instance": "market-sim-0",
+  "updated_at": "2026-12-20T18:00:01.000000Z",
+  "kind": "day",
+  "sim_date": "2026-01-05",
+  "seed": 42,
+  "universe": 3,
+  "open_px": [
+    123.45,
+    18.2,
+    0.4567
+  ],
+  "segments": []
+}

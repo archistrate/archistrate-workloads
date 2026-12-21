@@ -110,7 +110,7 @@ topic, §6):
 |---|---|---|---|---|
 | `universe` | 100 instruments | 22–1000 (at least 2 per sector) | at the next simulated day, or on restart | names, the instruments topic, Spark state, bars per minute |
 | `speed` | 10× | 1–60×, or `max` in backfill | live, at the next step | wall pacing only. The events of a simulated day are the same at any speed, apart from `ingest_time` |
-| `rate` | 200 events/s (about 50 trades, 150 quotes) | 1–2,000 | live | Kafka, sink and Spark load. **This is the load knob** |
+| `rate` | 200 events/s (about 50 trades, 150 quotes) | 1–2,000 | live | Kafka, sink and Spark load. **This is the load knob.** It is the wall rate **at the reference speed 10×**: the model generates `rate / 10` events per simulated second, so the wall rate is `rate × speed / 10` (owner decision in K.1; the alternative, a fixed wall rate, would make the events depend on `speed`) |
 
 * **Prefix-stable universe.** Instrument *k* (id, ticker, sector, tier, parameters) is a function of `(seed, k)`,
   and its tier is drawn per instrument (10/30/60% of names in tiers 1/2/3). Growing from 100 to 200 keeps the first
@@ -156,7 +156,7 @@ topic, §6):
   variance is unchanged.
 * **Parameters.** ★ `μᵢ ~ N(6%, 4%)` a year. `σᵢ` by tier: 20/35/55% a year. Market factor 15%, sector factors 10%
   a year. ★ `λ` = 0.3 jumps a day per name, `μ_J = −1%`, `σ_J = 4%`. All live in a versioned
-  `generator/config/default.toml`.
+  `crates/market-sim/config/default.toml` (built into the binary; `--config` replaces it).
 
 **Trades and quotes.**
 * **Arrivals.** Trades are Poisson with intensity `R·wᵢ·h(τ)`:
@@ -238,13 +238,16 @@ broker never recompresses; other codecs are recompressed, which protects the dis
 ### 3.3 Payloads, schemas and headers
 
 * **Schemas.** JSON Schema 2020-12, one file per record type in `schemas/` (D16): `trade.v1.json`, `quote.v1.json`,
-  `instrument.v1.json`, `bar-1m.v1.json`, `control.v1.json`, `state.v1.json`, `audit.v1.json`. Each has valid and
+  `instrument.v1.json`, `bar-1m.v1.json`, `control.v1.json`, `state.v1.json`, `audit.v1.json`, and (added in K.1) the
+  timeline's `lab-event.v1.json`. Each has valid and
   invalid fixtures. CI validates the fixtures, and the Rust types round-trip them.
 * **Common fields.**
   * `producer_id` (stable instance name, e.g. `market-sim-0`);
   * `seq` (per producer, key, topic and `sim_date`, from 1);
   * `sim_date`, `event_time`, `ingest_time`.
-  * `event_id` = `<producer_id>:<security_id>:<sim_date>:<seq>` is deterministic and is the dedup key.
+  * `event_id` = `<producer_id>:<entity>:<security_id>:<sim_date>:<seq>` is deterministic and is the dedup key. The
+    entity (`trade`, `quote`, `instrument`) is part of it because `seq` counts per topic, and CloudEvents needs
+    `ce_source` + `ce_id` to be unique (changed in K.1).
 * **Prices.** JSON numbers with at most 4 decimals (`multipleOf: 0.0001`). Consumers read them as `DECIMAL(18,4)`,
   so OHLC reconciles exactly. VWAP is a double, compared with a relative tolerance of 1e-9.
 * **Per type.**
@@ -287,7 +290,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 
 | Component (ServiceAccount) | Client / `KafkaUser` | Mechanism | Topic ACLs | Group / txn ACLs |
 |---|---|---|---|---|
-| market-sim (`market-sim`) | `ex-11-kafka-markets-market-sim` | OAUTHBEARER | Write, Describe: trades, quotes, instruments, prefix `ex11.scratch.` (bounded runs). Read, Write, Describe: `ex11.lab.state.v1`. Read, Describe: `ex11.lab.control.v1` | TransactionalId prefix `ex11.market-sim`: Write, Describe. No group (it reads control and state by `assign`) |
+| market-sim (`market-sim`) | `ex-11-kafka-markets-market-sim` | OAUTHBEARER | Write, Describe: trades, quotes, instruments, prefix `ex11.scratch.` (bounded runs). Read, Write, Describe: `ex11.lab.state.v1`. Read, Describe: `ex11.lab.control.v1` | TransactionalId prefix `ex11.market-sim`: Write, Describe. Group prefix `ex11.market-sim`: Describe only (see below) |
 | kafka-console BFF (`kafka-console`) | `ex-11-kafka-markets-console-bff` | OAUTHBEARER | Read, Describe, DescribeConfigs, Delete: prefix `ex11.`. Create, Alter, AlterConfigs, Write: prefix `ex11.scratch.`. Write: `ex11.lab.control.v1`, `ex11.lab.audit.v1` (and the events topic, for Spark lifecycle events) | Group prefix `ex11.`: Read, Describe, Delete. Cluster: Describe, DescribeConfigs |
 | lake-sink (`lake-sink`) | `ex-11-kafka-markets-lake-sink` | OAUTHBEARER | Read, Describe: trades, quotes. Write, Describe: both DLQs. Read: control. Write: state | Group `ex11.lake-sink` (literal): Read |
 | market-auditor (`market-auditor`) | `ex-11-kafka-markets-auditor` | OAUTHBEARER | Read, Describe: trades, quotes, bars, prefix `ex11.scratch.` (to audit a run). Read: control. Write: state | Group prefix `ex11.auditor`: Read |
@@ -295,6 +298,9 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | lab-consumer ×8 (`lab-consumer`) | `ex-11-kafka-markets-lab-consumer` | OAUTHBEARER | Read, Describe: prefix `ex11.markets.`, prefix `ex11.scratch.`. Write, Describe: prefix `ex11.scratch.` (consume-transform-produce output). Read: control. Write: state | Group prefix `ex11.lab-consumer`: Read, Describe. TransactionalId prefix `ex11.lab-consumer`: Write, Describe |
 | ex11-lab Jobs (`ex11-lab`) | `ex-11-kafka-markets-lab` | OAUTHBEARER | Read, Describe: prefix `ex11.`. Create, Write, Delete, Alter, AlterConfigs: prefix `ex11.scratch.` | Group prefix `ex11.lab`: Read, Delete. TransactionalId prefix `ex11.lab`: Write, Describe |
 
+* **Reader groups (found in K.1).** librdkafka's `assign()` needs a consumer-group handle, which looks up the group
+  coordinator, so an `assign`-only reader (control, state, verification) needs `Describe` on its `group.id`, even
+  though it never joins or commits. Readers use `ex11.<component>.reader`; only market-sim needed a new ACL for it.
 * **Why `Delete` on all of `ex11.`.** `DeleteRecords` needs the same `Delete` ACL as `DeleteTopics`, so the broker
   can't allow one without the other. The BFF refuses to delete a topic that has a `KafkaTopic` CR. If it were
   bypassed, the Strimzi Topic Operator would recreate the topic. This residual risk is accepted and documented.

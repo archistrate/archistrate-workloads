@@ -1,0 +1,15 @@
+{
+  "component": "market-sim",
+  "instance": "market-sim-0",
+  "updated_at": "2026-12-20T18:02:12.000000Z",
+  "kind": "status",
+  "observed_generation": 3,
+  "phase": "running",
+  "effective": {"running": true, "universe": 100, "speed": 10.0, "rate": 200.0},
+  "config_hash": "3f9a0c1d2e4b5a69",
+  "position": {"sim_date": "2026-01-05", "step": 427, "sim_time": "2026-01-05T14:37:07.000000Z"},
+  "checkpoint": {"sim_date": "2026-01-05", "step": 422},
+  "rates": {"events_per_s": 201.5, "trades_per_s": 50.2, "quotes_per_s": 151.3},
+  "totals": {"trades": 21345, "quotes": 64012, "instruments": 100, "poison": 0, "delivery_errors": 0},
+  "pending": {"universe": 200}
+}

@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/trade.v1.json",
+  "title": "ex11 trade v1",
+  "description": "One simulated trade (topic ex11.markets.trades.v1, key security_id). Prices have at most 4 decimals; read them as DECIMAL(18,4). Consumers ignore unknown fields.",
+  "type": "object",
+  "required": ["producer_id", "seq", "sim_date", "event_time", "ingest_time", "event_id",
+               "security_id", "ticker", "price", "size", "side", "venue"],
+  "properties": {
+    "producer_id": {"$ref": "#/$defs/producer_id"},
+    "seq": {"$ref": "#/$defs/seq"},
+    "sim_date": {"$ref": "#/$defs/date"},
+    "event_time": {"$ref": "#/$defs/time", "description": "Simulated time of the trade."},
+    "ingest_time": {"$ref": "#/$defs/time", "description": "Wall clock at produce(); also the record timestamp."},
+    "event_id": {"$ref": "#/$defs/event_id"},
+    "security_id": {"$ref": "#/$defs/security_id"},
+    "ticker": {"$ref": "#/$defs/ticker"},
+    "price": {"$ref": "#/$defs/price"},
+    "size": {"type": "integer", "minimum": 1},
+    "side": {"enum": ["B", "S"], "description": "B = buyer-initiated (filled at the ask), S = seller-initiated (at the bid)."},
+    "venue": {"type": "string", "pattern": "^[A-Z]{4}$", "description": "ISO 10383 MIC."}
+  },
+  "$defs": {
+    "producer_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "seq": {"type": "integer", "minimum": 1, "description": "Per producer, key, topic and sim_date, from 1."},
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$", "description": "RFC 3339, UTC, microseconds."},
+    "event_id": {"type": "string", "minLength": 1, "maxLength": 256, "description": "<producer_id>:<entity>:<security_id>:<sim_date>:<seq>; the dedup key and ce_id."},
+    "security_id": {"type": "string", "pattern": "^[A-Z0-9]{12}$", "description": "FIGI-like stable id."},
+    "ticker": {"type": "string", "pattern": "^[A-Z]{1,5}$"},
+    "price": {"type": "number", "exclusiveMinimum": 0, "maximum": 100000000000000, "multipleOf": 0.0001}
+  }
+}

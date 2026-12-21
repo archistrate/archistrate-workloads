@@ -29,6 +29,8 @@ Every unit is self-contained: code, deployment, governance and tests.
 | [`templates/`](templates/) | Unit templates for the scaffolder, harvested from `examples/` |
 | [`examples/`](examples/) | Script-deployed portfolio examples (Phase E). Argo CD never auto-discovers them |
 | [`docs/adr/`](docs/adr/) | Decisions for this repo |
+| `Cargo.toml`, [`deny.toml`](deny.toml) | The Rust workspace (all Rust crates) and its license allow-list |
+| [`scripts/images/`](scripts/images/) | Workload images: inputs tags, digest pins, the CI check ([ADR 0002](docs/adr/0002-workload-images.md)) |
 
 Each unit ships `kind`, `dev` and `prod` overlays (`deploy/envs/<env>/`) from its first PR, and CI renders all three,
 even though only kind is deployed today (portability rule 1).

@@ -1,0 +1,52 @@
+# The Strimzi cluster CA (public ca.crt only) for in-cluster clients of the
+# `internal` listener, copied from `kafka` by ESO. The platform grants
+# ex-11-kafka-markets/external-secrets-kafka-ca read on that one Secret
+# (kafka-ca-readers.yaml, platform ADR 0010); the Spark tier uses the same pattern.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: external-secrets-kafka-ca
+---
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: kafka-cluster-ca
+spec:
+  provider:
+    kubernetes:
+      remoteNamespace: kafka
+      server:
+        url: https://kubernetes.default.svc
+        caProvider:
+          type: ConfigMap
+          name: kube-root-ca.crt
+          key: ca.crt
+      auth:
+        serviceAccount:
+          name: external-secrets-kafka-ca
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: kafka-cluster-ca
+spec:
+  refreshInterval: "15m"
+  secretStoreRef:
+    name: kafka-cluster-ca
+    kind: SecretStore
+  target:
+    name: kafka-cluster-ca
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      metadata:
+        labels:
+          examples.platform.archistrate.dev/name: 11-kafka-markets
+  data:
+    - secretKey: ca.crt
+      remoteRef:
+        conversionStrategy: Default
+        decodingStrategy: None
+        metadataPolicy: None
+        key: kafka-cluster-ca-cert
+        property: ca.crt

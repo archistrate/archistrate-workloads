@@ -1,0 +1,194 @@
+# Admin-applied by deploy.sh into the platform's `kafka` namespace (pre-tenancy
+# compromise), deleted by teardown.sh; the Strimzi Topic Operator creates and
+# deletes the topics (DESIGN §3.2). RF 3, min.insync.replicas 2, zstd. The
+# retention.bytes caps keep the lab under ~555 MiB per broker (DESIGN §8).
+# No producer has Create on ex11.markets./ex11.lab., so nothing is auto-created.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.markets.instruments.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: compact
+    segment.bytes: 1048576
+    segment.ms: 600000
+    min.cleanable.dirty.ratio: 0.1
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.markets.trades.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: delete
+    retention.bytes: 25165824
+    retention.ms: 604800000
+    segment.bytes: 8388608
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.markets.quotes.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: delete
+    retention.bytes: 25165824
+    retention.ms: 604800000
+    segment.bytes: 8388608
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.markets.bars.1m.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: delete
+    retention.bytes: 8388608
+    retention.ms: 604800000
+    segment.bytes: 4194304
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.markets.trades.v1.dlq
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: delete
+    retention.bytes: 8388608
+    retention.ms: 604800000
+    segment.bytes: 4194304
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.markets.quotes.v1.dlq
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: delete
+    retention.bytes: 8388608
+    retention.ms: 604800000
+    segment.bytes: 4194304
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.lab.control.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: compact
+    segment.bytes: 1048576
+    segment.ms: 600000
+    min.cleanable.dirty.ratio: 0.1
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.lab.state.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: compact
+    segment.bytes: 1048576
+    segment.ms: 600000
+    min.cleanable.dirty.ratio: 0.1
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.lab.audit.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: delete
+    retention.bytes: 16777216
+    retention.ms: 2592000000
+    segment.bytes: 4194304
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex11.lab.events.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    cleanup.policy: delete
+    retention.bytes: 16777216
+    retention.ms: 604800000
+    segment.bytes: 4194304

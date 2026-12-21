@@ -1,0 +1,85 @@
+# market-sim Git defaults (DESIGN §3.1). The [knobs] are the defaults of the
+# live spec: a control record on ex11.lab.control.v1 (key market-sim) overrides
+# any of them, and a missing field falls back to the value here. The [sim] and
+# [model] sections are fixed per build: change them here, in Git.
+
+[sim]
+# First simulated business day; weekends are skipped.
+start_date = "2026-01-05"
+# Session 14:30-21:00 UTC (6.5 simulated hours = 23,400 one-second steps).
+session_open = "14:30:00"
+session_seconds = 23400
+# Wall seconds between sessions (no trades or quotes: idle partitions, watermarks).
+night_gap_wall_s = 300
+# `rate` is the wall-clock rate at this speed (owner decision, K.1). Speed is
+# pacing only, so a simulated day has the same events at any speed; the wall
+# rate is rate * speed / reference_speed.
+reference_speed = 10.0
+# Wall pacing tick, and the delivery window: checkpoints (and transactions) close
+# every window_ms.
+tick_ms = 100
+window_ms = 500
+# Status record interval while idle (night, stopped).
+status_interval_s = 5
+
+[knobs]
+running = true
+universe = 100
+speed = 10.0
+rate = 200.0
+seed = 42
+delivery = "idempotent"
+linger_ms = 500
+partitioner = "murmur2_random"
+key_mode = "security_id"
+skew = { mode = "none", hot_share = 0.3 }
+late_pct = 0.0
+late_max_s = 120
+ooo_pct = 0.0
+poison_pct = 0.0
+trade_share = 0.25
+
+[model]
+trading_days_per_year = 252
+# Annual drift per instrument ~ N(mu_mean, mu_sd).
+mu_mean = 0.06
+mu_sd = 0.04
+# Annual volatility by liquidity tier 1/2/3, with +-dispersion (uniform, relative).
+sigma_by_tier = [0.20, 0.35, 0.55]
+sigma_dispersion = 0.10
+# Share of names per tier, and share of trades each tier carries.
+tier_name_share = [0.10, 0.30, 0.60]
+tier_trade_weight = [0.60, 0.30, 0.10]
+# Factor model: a market factor and 11 sector factors (annual vols), sectors
+# correlated with each other, uncorrelated with the market factor.
+market_vol = 0.15
+sector_vol = 0.10
+sector_correlation = 0.25
+# Factor betas, uniform in [min, max].
+beta_market = [0.6, 1.1]
+beta_sector = [0.5, 1.0]
+# Cap on the systematic share of an instrument's variance.
+max_systematic_share = 0.95
+# Merton jumps: per name per simulated day, log-size ~ N(jump_mean, jump_sd).
+jump_lambda_per_day = 0.3
+jump_mean = -0.01
+jump_sd = 0.04
+# Intraday volatility g(t) = c * (1 + a e^(-t/b) + a e^(-(1-t)/b)), normalised so
+# the integral of g^2 over the session is 1 (daily variance unchanged).
+intraday_a = 1.5
+intraday_b = 0.08
+# Initial prices, log-uniform. Names below 1.00 quote on a 0.0001 tick.
+price_min = 0.8
+price_max = 400.0
+# Half-spread = max(tick/2, mid * spread_by_tier * (1 + spread_vol_k * |z|)).
+spread_by_tier = [0.0002, 0.0005, 0.0015]
+spread_vol_k = 0.5
+# P(buy) = 0.5 + momentum * tanh(z).
+momentum = 0.1
+lot_size = 100
+# Trade and quote sizes in lots: lognormal with this median per tier.
+size_median_lots_by_tier = [5.0, 3.0, 2.0]
+size_sigma = 0.8
+venues = ["XNAS", "XNYS", "ARCX", "BATS", "IEXG"]
+venue_weights = [0.35, 0.25, 0.15, 0.15, 0.10]
+currency = "USD"

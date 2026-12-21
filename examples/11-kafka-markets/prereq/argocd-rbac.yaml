@@ -1,0 +1,41 @@
+# Admin-applied by deploy.sh (pre-tenancy compromise): the Argo CD controller's
+# rights in the example's namespace. The namespace is platform-owned (platform
+# ADR 0010: created by the Spark tier, listed by the Kafka, RustFS and Polaris
+# tiers), so this example doesn't create or delete it. Only the kinds this
+# example syncs; the examples AppProject whitelist is the outer limit.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argocd-appcontroller-ns
+  namespace: ex-11-kafka-markets
+  labels:
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["secretstores", "externalsecrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argocd-appcontroller-ns
+  namespace: ex-11-kafka-markets
+  labels:
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argocd-appcontroller-ns
+subjects:
+  - kind: ServiceAccount
+    name: argocd-application-controller
+    namespace: argocd

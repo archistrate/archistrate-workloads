@@ -1,0 +1,17 @@
+{
+  "producer_id": "market-sim-0",
+  "seq": 1,
+  "sim_date": "2026-01-05",
+  "event_time": "2026-01-05T14:30:00.000000Z",
+  "ingest_time": "2026-12-20T18:00:00.000001Z",
+  "event_id": "market-sim-0:instrument:EXGB7KQ2MZ4N:2026-01-05:1",
+  "security_id": "EXGB7KQ2MZ4N",
+  "ticker": "QBRT",
+  "name": "Qbrt Information Technology Corp",
+  "sector": "information-technology",
+  "tier": 1,
+  "tick_size": 0.01,
+  "lot_size": 100,
+  "currency": "USD",
+  "active": true
+}

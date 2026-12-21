@@ -1,0 +1,128 @@
+# Admin-applied by deploy.sh into `kafka` (pre-tenancy compromise). ACL-only
+# KafkaUsers: the principal is the Keycloak client id (the token's `azp`), so
+# there is no `authentication` block and Strimzi mints no credential
+# (DESIGN §4.1, workloads ADR 0003). Every ACL is literal or prefixed on `ex11.`.
+#
+# assign-only readers (control, state, verification) still need `Describe` on
+# their reader group `ex11.<component>.reader`: librdkafka's assign() runs a
+# group handle that looks up the group coordinator. They never join or commit.
+# K.1 identities; lake-sink, Spark and lab-consumer arrive with K.4/K.5.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-market-sim
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11.markets.trades.v1, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: topic, name: ex11.markets.quotes.v1, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: topic, name: ex11.markets.instruments.v1, patternType: literal}
+        operations: [Write, Describe]
+      # Bounded runs into scratch topics (DESIGN §3.1).
+      - resource: {type: topic, name: ex11.scratch., patternType: prefix}
+        operations: [Write, Describe]
+      - resource: {type: topic, name: ex11.lab.state.v1, patternType: literal}
+        operations: [Read, Write, Describe]
+      - resource: {type: topic, name: ex11.lab.control.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: transactionalId, name: ex11.market-sim, patternType: prefix}
+        operations: [Write, Describe]
+      # Reader group only (no consumer group membership, no commits).
+      - resource: {type: group, name: ex11.market-sim, patternType: prefix}
+        operations: [Describe]
+---
+# The console's BFF (K.2/K.3). In K.1 deploy.sh writes the first control record
+# and teardown.sh cleans up groups and scratch topics with this identity.
+# Structural rights only on ex11.scratch., so the broker keeps GitOps topics
+# read-only. Delete on ex11. is DeleteRecords' ACL too (DESIGN §4.1).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-console-bff
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11., patternType: prefix}
+        operations: [Read, Describe, DescribeConfigs, Delete]
+      - resource: {type: topic, name: ex11.scratch., patternType: prefix}
+        operations: [Create, Alter, AlterConfigs, Write]
+      - resource: {type: topic, name: ex11.lab.control.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: topic, name: ex11.lab.audit.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: group, name: ex11., patternType: prefix}
+        operations: [Read, Describe, Delete]
+      - resource: {type: cluster}
+        operations: [Describe, DescribeConfigs]
+---
+# The auditor (K.4): a read_committed reader; in K.1 it is the identity of the
+# "read-only component writes to trades" negative check.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-auditor
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11.markets.trades.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.quotes.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.bars.1m.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.scratch., patternType: prefix}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.lab.control.v1, patternType: literal}
+        operations: [Read]
+      - resource: {type: topic, name: ex11.lab.state.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: group, name: ex11.auditor, patternType: prefix}
+        operations: [Read]
+---
+# ex11-lab Jobs: verification (offsets, partitioning, live schemas), experiments
+# (scratch topics, consume-transform-produce).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-lab
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11., patternType: prefix}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.scratch., patternType: prefix}
+        operations: [Create, Write, Delete, Alter, AlterConfigs]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: group, name: ex11.lab, patternType: prefix}
+        operations: [Read, Delete]
+      - resource: {type: transactionalId, name: ex11.lab, patternType: prefix}
+        operations: [Write, Describe]

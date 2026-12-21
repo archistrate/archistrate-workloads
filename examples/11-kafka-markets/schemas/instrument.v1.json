@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/instrument.v1.json",
+  "title": "ex11 instrument v1",
+  "description": "Reference data (compacted topic ex11.markets.instruments.v1, key security_id), published once per simulated day. A tombstone (null value) delists the instrument. Consumers ignore unknown fields.",
+  "type": "object",
+  "required": ["producer_id", "seq", "sim_date", "event_time", "ingest_time", "event_id",
+               "security_id", "ticker", "name", "sector", "tier", "tick_size", "lot_size", "currency", "active"],
+  "properties": {
+    "producer_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "seq": {"type": "integer", "minimum": 1},
+    "sim_date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "event_time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "ingest_time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
+    "event_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "security_id": {"type": "string", "pattern": "^[A-Z0-9]{12}$"},
+    "ticker": {"type": "string", "pattern": "^[A-Z]{1,5}$"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 128},
+    "sector": {"enum": ["energy", "materials", "industrials", "consumer-discretionary", "consumer-staples",
+                        "health-care", "financials", "information-technology", "communication-services",
+                        "utilities", "real-estate"]},
+    "tier": {"enum": [1, 2, 3], "description": "Liquidity tier: 1 is the most traded."},
+    "tick_size": {"enum": [0.01, 0.0001]},
+    "lot_size": {"type": "integer", "minimum": 1},
+    "currency": {"type": "string", "pattern": "^[A-Z]{3}$"},
+    "active": {"type": "boolean"}
+  }
+}

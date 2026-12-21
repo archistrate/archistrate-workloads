@@ -1,0 +1,25 @@
+# cargo-deny: the license allow-list of every crate linked into a workload image
+# (docs/adr/0002-workload-images.md, decision 8). CI runs `cargo deny check
+# licenses sources`. A new license needs a reviewed addition here.
+[graph]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "MIT",
+  "MIT-0",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+[licenses.private]
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
