@@ -390,7 +390,6 @@ dependencies = [
  "rdkafka",
  "serde",
  "serde_json",
- "sha2",
  "tracing",
  "tracing-subscriber",
 ]
