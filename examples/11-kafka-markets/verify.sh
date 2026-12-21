@@ -13,6 +13,11 @@
 # tail (SSE through oauth2-proxy and kgateway; a 4th one is refused) that moves no
 # offsets, two running groups (classic and consumer protocol, ex11-lab Jobs) with
 # lag per partition and Kafka Exporter history, a schema and the ACLs.
+# K.3a: the admin creates, alters (the other overrides survive), grows, produces
+# to and deletes a scratch topic, deletes records before an offset (the log start
+# moves), and resets an empty group (refused while it has a member); the BFF
+# refuses viewers, a missing CSRF header, GitOps topics, the scratch budget and
+# the audit topic; every attempt of the run is in ex11.lab.audit.v1.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -112,8 +117,10 @@ ex_log "Console (K.2): $EX11_CONSOLE_URL through oauth2-proxy, as the throwaway 
 JAR_DIR="$(mktemp -d)"
 PF_PID=""
 GROUP_PIDS=()
+RESET_PID=""
 cleanup() {
   [[ -n "$PF_PID" ]] && kill "$PF_PID" 2>/dev/null
+  [[ -n "$RESET_PID" ]] && kill "$RESET_PID" 2>/dev/null
   local p; for p in "${GROUP_PIDS[@]}"; do kill "$p" 2>/dev/null; done
   rm -rf "$JAR_DIR"
 }
@@ -347,6 +354,139 @@ check "viewer: $G_CLASSIC's lag history from Kafka Exporter (Prometheus), per pa
 check "viewer: $T's schema is trade.v1, served from Git" schema_view
 check "viewer: ACLs: market-sim writes and the auditor reads $T; the 4 ex11 KafkaUsers are listed" acl_view
 check "the admin ($(console_user admin)) signs in and is kafka-admin" admin_signs_in
+
+ex_log "Console (K.3a): admin actions on a scratch topic and a group, each in $AUDIT"
+RUN="$(date +%s)"
+S="ex11.scratch.verify.k3a-$RUN"
+G_RESET="ex11.lab.verify.reset-$RUN"
+api_send() { # <role> <method> <path> <json> [extra curl args...]: through oauth2-proxy; the body in $JAR_DIR/send, the status on stdout
+  local role="$1" method="$2" path="$3" data="$4"; shift 4
+  _ex_oidc_curl -c "$JAR_DIR/$role" -b "$JAR_DIR/$role" -X "$method" -H 'Accept: application/json' \
+    -H 'Content-Type: application/json' "$@" --data "$data" -o "$JAR_DIR/send" -w '%{http_code}\n' \
+    "$EX11_CONSOLE_URL/api$path" || echo 000
+}
+sends() { # <role> <expected status> <method> <path> <json> [jq predicate on the answer]
+  local got
+  got="$(api_send "$1" "$3" "$4" "$5" -H 'X-Requested-By: kafka-console')"
+  printf '    %s %s as %s: HTTP %s %s\n' "$3" "$4" "$1" "$got" "$(head -c 300 "$JAR_DIR/send")" >&2
+  [[ "$got" == "$2" ]] && jq -e "${6:-.}" "$JAR_DIR/send" >/dev/null
+}
+admin_creates() {
+  sends admin 200 POST /topics '{"name":"'"$S"'","partitions":3,"configs":{"retention.bytes":"4194304"}}' '.created.partitions == 3' \
+    && api viewer "/topics/$S" '(.partitions | length) == 3 and .gitops == null
+      and (.configs | any(.name == "retention.bytes" and .value == "4194304"))
+      and (.configs | any(.name == "segment.bytes" and .value == "4194304"))' >/dev/null
+}
+admin_alters() { # AlterConfigs replaces every override: the BFF must keep segment.bytes and retention.bytes
+  sends admin 200 PATCH "/topics/$S/configs" '{"configs":{"retention.ms":"3600000","min.insync.replicas":"1"}}' \
+    '.after["retention.ms"] == "3600000"' \
+    && api viewer "/topics/$S" '[.configs[] | select(.name == "retention.ms" or .name == "min.insync.replicas"
+      or .name == "segment.bytes" or .name == "retention.bytes") | "\(.name)=\(.value)"] | sort
+      == ["min.insync.replicas=1", "retention.bytes=4194304", "retention.ms=3600000", "segment.bytes=4194304"]' >/dev/null
+}
+admin_adds_partitions() {
+  sends admin 200 POST "/topics/$S/partitions" '{"count":4,"confirm":"'"$S"'"}' '.partitions.after == 4 and (.warning | contains("murmur2"))' \
+    && api viewer "/topics/$S" '(.partitions | length) == 4' >/dev/null
+}
+admin_produces() { # 20 records into partition 0
+  local i
+  for i in $(seq 1 20); do
+    [[ "$(api_send admin POST "/topics/$S/produce" '{"partition":0,"key":"k'"$i"'","value":"{\"n\":'"$i"'}"}' \
+      -H 'X-Requested-By: kafka-console')" == 200 ]] || { head -c 300 "$JAR_DIR/send" >&2; return 1; }
+  done
+  api viewer "/topics/$S/partitions/0" '.partition.log_start_offset == 0 and .partition.log_end_offset == 20' >/dev/null
+}
+admin_deletes_records() { # the log start offset of partition 0 moves from 0 to 6
+  sends admin 200 POST "/topics/$S/delete-records" '{"confirm":"'"$S"'","partitions":[{"partition":0,"offset":6}]}' \
+    '.before[0].log_start_offset == 0 and .after[0].log_start_offset == 6' \
+    && api viewer "/topics/$S/partitions/0" '.partition.log_start_offset == 6 and .partition.records == 14' >/dev/null
+}
+start_reset_group() { # a group that reads S for 45 s, then leaves: committed offsets, no members
+  lab lab consume --group "$G_RESET" --topic "$S" --seconds 45 --rate 20 >"$JAR_DIR/reset.log" 2>&1 &
+  RESET_PID="$!"
+}
+reset_group_stable() {
+  local deadline=$((SECONDS + 120))
+  until api viewer "/groups/$G_RESET" '.group.state == "Stable"' >/dev/null 2>&1; do
+    (( SECONDS < deadline )) || { cat "$JAR_DIR/reset.log" >&2; return 1; }
+    sleep 3
+  done
+}
+reset_refused_while_running() {
+  sends admin 409 POST "/groups/$G_RESET/reset-offsets" '{"topic":"'"$S"'","to":"earliest","confirm":"'"$G_RESET"'"}' \
+    '.error | contains("empty")'
+}
+reset_group_empty() { # the reader ran its 45 s and left: the group is Empty, partition 0 committed at the log end
+  local rc=0
+  wait "$RESET_PID" || rc=1
+  RESET_PID=""
+  cat "$JAR_DIR/reset.log" >&2
+  (( rc == 0 )) || return 1
+  api viewer "/groups/$G_RESET" '.group.state == "Empty" and any(.partitions[]; .partition == 0 and .committed == 20)' >/dev/null
+}
+admin_resets_offsets() { # preview, then commit earliest: partition 0 goes back to the new log start (6)
+  api viewer "/groups/$G_RESET/reset-offsets?topic=$S&to=earliest" \
+    '.empty and any(.partitions[]; .partition == 0 and .committed == 20 and .to == 6)' >/dev/null \
+    && sends admin 200 POST "/groups/$G_RESET/reset-offsets" '{"topic":"'"$S"'","to":"earliest","confirm":"'"$G_RESET"'"}' \
+      'any(.after[]; .partition == 0 and .offset == 6)' \
+    && api viewer "/groups/$G_RESET" 'any(.partitions[]; .partition == 0 and .committed == 6 and .lag == 14)' >/dev/null
+}
+admin_deletes_topic() { # a wrong confirmation is refused first
+  sends admin 400 DELETE "/topics/$S" '{"confirm":"nope"}' \
+    && sends admin 200 DELETE "/topics/$S" '{"confirm":"'"$S"'"}' '.deleted.partitions == 4 and .deleted.records == 14' \
+    && api_status viewer "/topics/$S" 404
+}
+csrf_refused() { # no X-Requested-By header: 403 before the token is even looked at
+  local got
+  got="$(api_send admin POST /topics '{"name":"'"$S"'-csrf","partitions":1}')"
+  printf '    POST /topics without the header: HTTP %s %s\n' "$got" "$(head -c 200 "$JAR_DIR/send")" >&2
+  [[ "$got" == 403 ]]
+}
+AUDIT=ex11.lab.audit.v1
+audit_has_every_action() { # this run's records (the filter matches its run id), valid against audit.v1
+  local a
+  a="$(api viewer "/topics/$AUDIT/messages?limit=500&filter=$RUN")" || return 1
+  printf '    %s records of this run: %s\n' "$(jq '.records | length' <<<"$a")" \
+    "$(jq -c '[.records[].value.data | "\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
+  jq -e --arg admin "$(console_user admin)" --arg viewer "$(console_user viewer)" '
+    [.records[].value.data] as $r
+    | all(.records[]; .schema == "audit.v1" and .schema_error == null and any(.headers[]; .key == "ce_type"))
+    and ([$r[] | select(.result == "ok" and .username == $admin) | .action] | unique)
+        == ["add-partitions", "alter-configs", "create-topic", "delete-records", "delete-topic", "produce", "reset-offsets"]
+    and ([$r[] | select(.action == "produce" and .result == "ok")] | length) == 20
+    and any($r[]; .action == "delete-records" and .result == "ok"
+        and (.before | any(.log_start_offset == 0)) and (.after | any(.log_start_offset == 6)))
+    and any($r[]; .action == "reset-offsets" and .result == "denied" and .username == $admin)
+    and any($r[]; .action == "create-topic" and .result == "denied" and .username == $viewer and (.roles == ["kafka-viewer"]))
+    and any($r[]; .action == "delete-topic" and .result == "error" and (.message | contains("confirm")))' <<<"$a" >/dev/null
+}
+
+check "admin: creates scratch topic $S (3 partitions, retention.bytes 4 MiB, 4 MiB segments)" admin_creates
+check "admin: alters its retention.ms and min.insync.replicas; the other overrides stay" admin_alters
+check "admin: adds a partition (3 -> 4), with the key -> partition warning" admin_adds_partitions
+check "admin: produces 20 records to $S/0" admin_produces
+check "admin: deletes the records of $S/0 before offset 6: the log start offset moves 0 -> 6" admin_deletes_records
+start_reset_group
+check "group $G_RESET (an ex11-lab reader of $S) is Stable" reset_group_stable
+check "admin: resetting a group with members is refused (409)" reset_refused_while_running
+check "the reader left: $G_RESET is Empty, with $S/0 committed at 20" reset_group_empty
+check "admin: resets the empty group to earliest (preview, then commit): $S/0 committed 20 -> 6, lag 14" admin_resets_offsets
+
+ex_log "Console negative checks (K.3a): the BFF refuses viewers, cross-site requests and changes outside the scratch rules"
+check "viewer: creating a scratch topic is refused (403)" \
+  sends viewer 403 POST /topics '{"name":"'"$S"'-viewer","partitions":1}' '.error | contains("kafka-admin")'
+check "viewer: deleting records is refused (403)" \
+  sends viewer 403 POST "/topics/$T/delete-records" '{"confirm":"'"$T"'","partitions":[{"partition":0}]}'
+check "admin: a change without the X-Requested-By header is refused (403, CSRF)" csrf_refused
+check "admin: altering GitOps topic $T is refused (403: not a scratch topic)" \
+  sends admin 403 PATCH "/topics/$T/configs" '{"configs":{"retention.ms":"3600000"}}' '.error | contains("not a scratch topic")'
+check "admin: a scratch topic over the budget (12 x 32 MiB) is refused (403)" \
+  sends admin 403 POST /topics '{"name":"'"$S"'-big","partitions":12,"configs":{"retention.bytes":"33554432"}}' '.error | contains("budget")'
+check "admin: deleting records from the audit trail is refused (403)" \
+  sends admin 403 POST "/topics/$AUDIT/delete-records" '{"confirm":"'"$AUDIT"'","partitions":[{"partition":0}]}'
+check "admin: deletes $S (a wrong typed confirmation is refused first, 400)" admin_deletes_topic
+check "every action of this run is in $AUDIT: 7 kinds ok, the refusals denied or error, valid audit.v1 with CloudEvents headers" \
+  audit_has_every_action
 
 ex_log "Console negative checks"
 check "nobody ($(console_user nobody), no Kafka role) is refused by oauth2-proxy (403)" signs_in nobody 403

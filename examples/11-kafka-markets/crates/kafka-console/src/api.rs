@@ -21,6 +21,7 @@ use futures_util::Stream;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::audit::Auditor;
 use crate::auth::{self, AuthError, TokenVerifier, User};
 use crate::browse::{self, Browse, BrowseError, BrowseQuery, Filter, TailLimits, TailQuery};
 use crate::kafka::{self, ConfigValue, Kafka, PartitionMeta};
@@ -40,6 +41,10 @@ pub struct AppState {
     pub tails: Arc<TailLimits>,
     /// Set on SIGTERM: open tails end, so the graceful shutdown doesn't wait for them.
     pub shutting_down: Arc<AtomicBool>,
+    /// The audit trail and the BFF's producer (K.3a).
+    pub auditor: Auditor,
+    /// The cap on all scratch topics together, in bytes per broker (DESIGN §3.2).
+    pub scratch_budget: i64,
 }
 
 pub type Shared = Arc<AppState>;
@@ -49,7 +54,11 @@ pub type Shared = Arc<AppState>;
 pub enum ApiError {
     Auth(AuthError),
     BadRequest(String),
+    /// Refused by the console's policy (not a scratch topic, a GitOps topic, the scratch budget): 403.
+    Forbidden(String),
     NotFound(String),
+    /// The resource's state forbids it (a group with members, a topic that exists): 409.
+    Conflict(String),
     TooMany(String),
     Upstream(anyhow::Error),
 }
@@ -60,19 +69,42 @@ impl From<anyhow::Error> for ApiError {
     }
 }
 
+impl ApiError {
+    fn status_and_message(&self) -> (StatusCode, String) {
+        match self {
+            ApiError::Auth(AuthError::Unauthenticated(m)) => (StatusCode::UNAUTHORIZED, m.clone()),
+            ApiError::Auth(AuthError::Forbidden(m)) | ApiError::Forbidden(m) => {
+                (StatusCode::FORBIDDEN, m.clone())
+            }
+            ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m.clone()),
+            ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m.clone()),
+            ApiError::Conflict(m) => (StatusCode::CONFLICT, m.clone()),
+            ApiError::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m.clone()),
+            ApiError::Upstream(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        }
+    }
+
+    pub fn message(&self) -> String {
+        self.status_and_message().1
+    }
+
+    /// A refusal by role or console policy (audit result `denied`), not a failure.
+    pub fn is_denial(&self) -> bool {
+        matches!(
+            self,
+            ApiError::Auth(AuthError::Forbidden(_))
+                | ApiError::Forbidden(_)
+                | ApiError::Conflict(_)
+        )
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, msg) = match self {
-            ApiError::Auth(AuthError::Unauthenticated(m)) => (StatusCode::UNAUTHORIZED, m),
-            ApiError::Auth(AuthError::Forbidden(m)) => (StatusCode::FORBIDDEN, m),
-            ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
-            ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m),
-            ApiError::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m),
-            ApiError::Upstream(e) => {
-                tracing::warn!(error = format!("{e:#}"), "request failed");
-                (StatusCode::BAD_GATEWAY, format!("{e:#}"))
-            }
-        };
+        let (status, msg) = self.status_and_message();
+        if let ApiError::Upstream(_) = self {
+            tracing::warn!(error = msg, "request failed");
+        }
         (status, Json(json!({ "error": msg }))).into_response()
     }
 }
@@ -411,7 +443,7 @@ pub async fn partition(
 // ---------------------------------------------------------------- messages (K.2b)
 
 /// An `ex11.*` topic and its partition count, else 404.
-async fn ex11_topic(s: &AppState, name: &str) -> Result<i32, ApiError> {
+pub(crate) async fn ex11_topic(s: &AppState, name: &str) -> Result<i32, ApiError> {
     let not_found = || ApiError::NotFound(format!("topic {name}"));
     if !name.starts_with(PREFIX) {
         return Err(not_found());
@@ -872,6 +904,8 @@ pub async fn acls(_: Viewer, State(s): State<Shared>) -> ApiResult<Value> {
             entries.iter().any(|e| e.resource_type != "cluster").then(|| {
                 json!({
                     "name": cr.pointer("/metadata/name"),
+                    // Strimzi client quotas (produce/consume byte rates, request %), read-only.
+                    "quotas": cr.pointer("/spec/quotas"),
                     "ready": cr.pointer("/status/conditions").and_then(Value::as_array).is_some_and(|c| {
                         c.iter().any(|c| c.get("type") == Some(&json!("Ready")) && c.get("status") == Some(&json!("True")))
                     }),
@@ -961,7 +995,7 @@ impl AppState {
     }
 
     /// `KafkaTopic` CRs of `ex11.*` topics in the cluster's namespace, by topic name.
-    async fn kafka_topic_crs(&self) -> BTreeMap<String, Value> {
+    pub(crate) async fn kafka_topic_crs(&self) -> BTreeMap<String, Value> {
         let path = format!(
             "/apis/kafka.strimzi.io/v1/namespaces/{}/kafkatopics?labelSelector=strimzi.io/cluster%3D{}",
             self.kafka_namespace, self.kafka_cluster

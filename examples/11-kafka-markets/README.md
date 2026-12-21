@@ -15,8 +15,13 @@ least-privilege identity, so the broker, not the UI, keeps the other application
 **live tail**, and shows **consumer groups** with lag per partition and its history, each topic's **schema** and the
 **ACLs**. Reading never moves anyone's offsets: the BFF `assign()`s partitions without joining a group.
 
+**What it adds (K.3a):** **admin actions** for `kafka-admins` members, in context on the Cluster pages: create, alter,
+grow, produce to and delete **scratch topics**, **delete records** before an offset, and **reset the offsets** of an
+empty group. Every attempt, allowed or refused, lands in the audit topic `ex11.lab.audit.v1`. The broker's ACLs keep
+GitOps topics structurally read-only whatever the UI does.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
-console (K.2–K.3), the lake sink, auditor and lab consumers (K.4), Spark (K.5), the experiments (K.6) and ClickHouse
+console (K.2–K.3b), the lake sink, auditor and lab consumers (K.4), Spark (K.5), the experiments (K.6) and ClickHouse
 (K.7).
 
 | Layer | Where |
@@ -86,9 +91,9 @@ that is the `oauth` listener through kgateway (`kafka-oauth.kind.archistrate.dev
 (`kubectl -n ex-11-kafka-markets get secret kafka-client-market-sim`). Use `--instance` with another name, so its
 checkpoint doesn't collide with the in-cluster `market-sim-0`.
 
-## The console (K.2a, K.2b)
+## The console (K.2a, K.2b, K.3a)
 
-**Cluster** area, read-only (the **Lab** area arrives in K.3):
+**Cluster** area (the **Lab** area arrives in K.3b), for every signed-in user:
 * **Cluster:** id, Kafka and Strimzi versions, the **active controller** (the KRaft quorum leader), brokers with
   leader and partition counts, and each node's view of the metadata quorum (state, leader, epoch, high watermark,
   log end). Under KRaft, a metadata response names a random broker as "controller"; the page shows both.
@@ -110,6 +115,30 @@ checkpoint doesn't collide with the in-cluster `market-sim-0`.
 * **Schema** and **ACLs:** a topic's JSON Schema from Git (the text the components validate with), and the
   `KafkaUser` rules that match a topic or group; the ACLs page lists every rule on `ex11.*` and the super users.
 
+**Admin actions** (`kafka-admin` only; hidden from viewers, and the BFF refuses them too):
+* **Scratch topics** (`ex11.scratch.*`, Topics page and the topic's page): create (RF 3, ≤ 12 partitions, 4 MiB
+  segments, zstd), alter `cleanup.policy` (`delete` or `compact,delete`), `retention.ms`, `retention.bytes`
+  (1–32 MiB per partition) and `min.insync.replicas`, add partitions (the page warns that keys move: murmur2(key) mod
+  the new count), produce a message, delete the topic. Together the scratch topics may hold at most 64 MiB per broker
+  (Σ partitions × `retention.bytes`; `CONSOLE_SCRATCH_BUDGET_MIB`, up to 256). Kafka's AlterConfigs replaces all of a
+  topic's overrides, so the BFF merges the change into the current ones.
+* **Delete records** before an offset (DeleteRecords, the topic's page): on any `ex11.*` topic but the audit topic.
+  The log start offset moves; a consumer behind it gets `OFFSET_OUT_OF_RANGE` and falls back to
+  `auto.offset.reset`. Compacted topics refuse it (`POLICY_VIOLATION`).
+* **Reset offsets** (the group's page): earliest, latest, a time or an offset, for one partition or all, previewed
+  first. Only for an **empty** group: a member would overwrite the offsets at its next commit, so the BFF refuses
+  (409) and names the members.
+* Destructive actions need the topic or group name typed as a confirmation; the BFF checks it too.
+* Each attempt writes one `audit.v1` record (who, roles, action, target, parameters, before/after, `ok`, `error` or
+  `denied`) to `ex11.lab.audit.v1`; **Audit** in the header browses it. The console never deletes from that topic.
+* Changes need the header `X-Requested-By: kafka-console`, which the SPA sends: a cross-site page can't, so the
+  oauth2-proxy session cookie alone can't change anything (CSRF).
+* **Quotas** (ACLs page): each `KafkaUser`'s client quotas, read-only (none are set yet).
+
+Three layers refuse what the lab doesn't allow: the broker (the BFF's ACLs grant Create, Alter, AlterConfigs and Write
+only on `ex11.scratch.`), the BFF's policy (the scratch caps, no structural change to a topic a `KafkaTopic` owns,
+the append-only audit topic, empty groups only), and the role.
+
 Kafka has no API for replica sizes or the quorum that librdkafka speaks, so those come from Prometheus (platform P8:
 Strimzi Metrics Reporter + Kafka Exporter). Its series carry the topic as `ex11_markets_trades_v1`: the reporter
 sanitizes `.` to `_`, which is why Kafka warns against topic names that differ only in those two characters.
@@ -121,7 +150,7 @@ kubectl -n ex-11-kafka-markets get secret console-users -o jsonpath='{.data.view
 # then open https://kafka-lab.kind.archistrate.dev as ex-11-kafka-markets-viewer
 ```
 
-`ex-11-kafka-markets-admin` (`kafka-admins`) sees the same until K.3; `ex-11-kafka-markets-nobody` gets 403 from
+`ex-11-kafka-markets-admin` (`kafka-admins`) also gets the admin actions; `ex-11-kafka-markets-nobody` gets 403 from
 oauth2-proxy. Members of the platform groups `kafka-viewers`/`kafka-admins` (for example `platform-admin`) can sign in
 too. The UI builds with `cd console && npm ci && npm run build`; `npm run dev` proxies `/api` to a BFF on
 `localhost:8080`.
@@ -228,9 +257,9 @@ Exporter's lag reaches Prometheus at its scrape interval.
 | Component | Keycloak client = KafkaUser | Used for |
 |---|---|---|
 | market-sim | `ex-11-kafka-markets-market-sim` | the stream; a negative check |
-| console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads (metadata, records, tails, groups); the first control record; teardown's cleanup and proof |
+| console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads (metadata, records, tails, groups) and admin actions (scratch topics, delete records, offset resets, the audit trail); the first control record; teardown's cleanup and proof |
 | auditor | `ex-11-kafka-markets-auditor` | a negative check (read-only identity writing) |
-| ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the two verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
+| ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
 
 The console's **sign-in** client `ex-11-kafka-markets-console` is separate: oauth2-proxy runs the authorization-code
 flow with it, and the BFF accepts only access tokens issued to it (`azp`) that carry `kafka-viewer` or

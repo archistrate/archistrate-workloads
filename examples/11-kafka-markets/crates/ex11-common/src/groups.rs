@@ -1,10 +1,10 @@
 //! Consumer groups through librdkafka's admin API (the console, DESIGN §5, and
 //! `ex11-lab list`/`cleanup`).
 //!
-//! rust-rdkafka 0.40 wraps none of ListConsumerGroups, DescribeConsumerGroups or
-//! ListConsumerGroupOffsets. Its classic `fetch_group_list` (ListGroups +
-//! DescribeGroups) can't describe groups on the new consumer protocol (KIP-848),
-//! so these call librdkafka's C API directly. DescribeConsumerGroups picks
+//! rust-rdkafka 0.40 wraps none of ListConsumerGroups, DescribeConsumerGroups,
+//! ListConsumerGroupOffsets or AlterConsumerGroupOffsets. Its classic
+//! `fetch_group_list` (ListGroups + DescribeGroups) can't describe groups on the
+//! new consumer protocol (KIP-848), so these call librdkafka's C API directly. DescribeConsumerGroups picks
 //! ConsumerGroupDescribe or DescribeGroups per group type, and reports the type.
 //!
 //! Each call blocks: a private result queue, one admin request, one event. The
@@ -285,6 +285,60 @@ pub fn committed<C: ClientContext>(client: &Client<C>, group: &str) -> Result<Ve
     };
     if let Some(e) = unsafe { error_text(rd::rd_kafka_group_result_error(g)) } {
         return Err(anyhow!("OffsetFetch {group}: {e}"));
+    }
+    let mut out: Vec<Committed> = unsafe { elems(rd::rd_kafka_group_result_partitions(g)) }
+        .iter()
+        .map(|e| Committed {
+            topic: unsafe { string(e.topic) },
+            partition: e.partition,
+            offset: e.offset,
+            error: (e.err != rd::rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR_NO_ERROR)
+                .then(|| unsafe { string(rd::rd_kafka_err2str(e.err)) }),
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.topic, a.partition).cmp(&(&b.topic, b.partition)));
+    Ok(out)
+}
+
+/// Commit `offsets` (topic, partition, offset) for `group` (OffsetCommit through
+/// AlterConsumerGroupOffsets). The broker refuses it while the group has members
+/// (UNKNOWN_MEMBER_ID); the console checks that the group is empty first. Returns
+/// each partition's result.
+pub fn alter_offsets<C: ClientContext>(
+    client: &Client<C>,
+    group: &str,
+    offsets: &[(String, i32, i64)],
+) -> Result<Vec<Committed>> {
+    if offsets.is_empty() {
+        return Ok(vec![]);
+    }
+    let id = CString::new(group)?;
+    let mut tpl = rdkafka::TopicPartitionList::new();
+    for (topic, partition, offset) in offsets {
+        tpl.add_partition_offset(topic, *partition, rdkafka::Offset::Offset(*offset))?;
+    }
+    let mut req = unsafe { rd::rd_kafka_AlterConsumerGroupOffsets_new(id.as_ptr(), tpl.ptr()) };
+    if req.is_null() {
+        bail!("librdkafka: cannot allocate AlterConsumerGroupOffsets");
+    }
+    let result = request(
+        client.native_ptr(),
+        rd::rd_kafka_admin_op_t::RD_KAFKA_ADMIN_OP_ALTERCONSUMERGROUPOFFSETS,
+        |rk, o, q| unsafe { rd::rd_kafka_AlterConsumerGroupOffsets(rk, &mut req, 1, o, q) },
+    );
+    unsafe { rd::rd_kafka_AlterConsumerGroupOffsets_destroy(req) };
+    let ev = result?;
+    let res = unsafe { rd::rd_kafka_event_AlterConsumerGroupOffsets_result(ev.0) };
+    if res.is_null() {
+        bail!("AlterConsumerGroupOffsets: unexpected event");
+    }
+    let mut n = 0usize;
+    let groups = unsafe { rd::rd_kafka_AlterConsumerGroupOffsets_result_groups(res, &mut n) };
+    let Some(g) = (0..n).map(|i| unsafe { *groups.add(i) }).next() else {
+        bail!("AlterConsumerGroupOffsets {group}: no result");
+    };
+    if let Some(e) = unsafe { error_text(rd::rd_kafka_group_result_error(g)) } {
+        return Err(anyhow!("OffsetCommit {group}: {e}"));
     }
     let mut out: Vec<Committed> = unsafe { elems(rd::rd_kafka_group_result_partitions(g)) }
         .iter()

@@ -7,6 +7,15 @@ export function Status<T>({ state, children }: { state: Loaded<T>; children: (da
   return <>{children(state.data)}</>;
 }
 
+export function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
 export function Badge({ kind, children }: { kind: "ok" | "warn" | "bad" | "info"; children: ReactNode }) {
   return <span className={`badge ${kind}`}>{children}</span>;
 }

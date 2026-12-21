@@ -1,8 +1,8 @@
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import type { Browse, Decoded, KafkaRecord } from "./api.ts";
 import { streamEvents } from "./api.ts";
-import { Badge, Status } from "./components.tsx";
+import { Badge, Field, Status } from "./components.tsx";
 import { num } from "./format.ts";
 import { useApi } from "./hooks.ts";
 import { href, hrefQuery, queryString } from "./router.ts";
@@ -167,15 +167,6 @@ function queryOf(f: Form) {
     limit: f.limit,
     isolation: f.isolation,
   };
-}
-
-function Field({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="field">
-      <span>{label}</span>
-      {children}
-    </label>
-  );
 }
 
 export function Messages({ topic, query }: { topic: string; query: URLSearchParams }) {
