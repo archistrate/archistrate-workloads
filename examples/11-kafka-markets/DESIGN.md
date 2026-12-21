@@ -584,6 +584,8 @@ status.
   bars.
 * **Latency counts only live records**, from the high watermark at the view's start on: the catch-up after a start or
   a view reset would otherwise fill the histogram with minutes.
+* **A view that starts before the first simulated day** (an empty instruments topic) starts at the log start, with
+  no `sim_date`, and judges every partition from its first record.
 * **A view reset is a spec field.** The Lab's button writes the time into `reset_view`; a new value rebuilds the view.
   It is idempotent, so a restart applying it again is harmless.
 * **Its catch-up was OOMKilled at 128 Mi.** Replaying a busy simulated day (verify's `burst` preset, then a view

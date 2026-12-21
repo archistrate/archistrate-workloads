@@ -376,7 +376,10 @@ Exporter's lag reaches Prometheus at its scrape interval. The K.3a checks add ab
 the run's Unix time, so each run's audit records are told apart. The K.3b checks add 1–2 minutes: they restart
 `market-sim-0` and the BFF, and end by writing the deploy's spec back. The K.4a checks add 5–20 minutes: the sink's
 first batch keeps the 300 s rotation it opened with, the crash and pause checks wait for new batches, and three
-checks wait out the night between simulated days (up to 6 minutes) because no batch closes without new records.
+checks wait out the night between simulated days (up to 6 minutes) because no batch closes without new records. The
+audit checks read the audit topic from its end offset at the start of their section, not from a workstation
+timestamp: kind's Docker VM clock drifts (it was 5 s behind), and reads that lose their connection to the remote
+kind host (HTTP 000) are retried.
 
 ## Identities
 

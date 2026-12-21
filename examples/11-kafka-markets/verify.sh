@@ -152,11 +152,21 @@ cleanup() {
 }
 trap cleanup EXIT
 api() { # <role> <path> [jq filter]: GET through oauth2-proxy as that user; the JSON (or filtered) on stdout
-  local status
-  status="$(ex_oidc_get "$EX11_CONSOLE_URL/api$2" "$JAR_DIR/$1" "$JAR_DIR/body")"
+  local status try
+  # HTTP 000 is a connection that failed or timed out on the way to the remote kind host: a read is retried.
+  for try in 1 2 3; do
+    status="$(ex_oidc_get "$EX11_CONSOLE_URL/api$2" "$JAR_DIR/$1" "$JAR_DIR/body")"
+    [[ "$status" == 000 ]] || break
+    printf '    GET /api%s as %s: no connection (attempt %s of 3)\n' "$2" "$1" "$try" >&2
+    sleep 5
+  done
   [[ "$status" == 200 ]] || { printf '    GET /api%s as %s: HTTP %s %s\n' "$2" "$1" "$status" "$(head -c 300 "$JAR_DIR/body")" >&2; return 1; }
   jq -er "${3:-.}" "$JAR_DIR/body"
 }
+# The audit topic's end offset: where a section's audit records start. Not the workstation's
+# clock: kind's Docker VM clock drifts (seen 5 s behind), so records stamped by the cluster
+# right after a workstation timestamp fall before it.
+audit_end() { api viewer "/topics/ex11.lab.audit.v1" '.partitions[0].log_end_offset'; }
 signs_in() { # <role> <expected status>
   local got
   got="$(ex_oidc_browser "$EX11_CONSOLE_URL" "$(console_user "$1")" "$(console_password "$1")" "$JAR_DIR/$1")"
@@ -515,7 +525,7 @@ check "every action of this run is in $AUDIT: 7 kinds ok, the refusals denied or
   audit_has_every_action
 
 ex_log "Console (K.3b): the Lab area, over ex11.lab.control.v1 and ex11.lab.state.v1"
-LAB_T0=$(( $(date +%s) * 1000 ))
+LAB_OFF0="$(audit_end)" || ex_die "reading the audit topic's end offset failed."
 LAB_PATH=/lab/market-sim
 ms() { api viewer /lab '.components[] | select(.name == "market-sim")'; } # market-sim's spec, desired and status
 lab_until() { # <seconds> <jq predicate on ms>: poll the Lab view
@@ -597,7 +607,7 @@ lab_restores() { # the deploy's spec again, as the next generation
 }
 lab_audited() { # this run's Lab records in the audit topic
   local a
-  a="$(api viewer "/topics/$AUDIT/messages?timestamp=$LAB_T0&limit=500&filter=lab/market-sim")" || return 1
+  a="$(api viewer "/topics/$AUDIT/messages?partition=0&offset=$LAB_OFF0&limit=500&filter=lab/market-sim")" || return 1
   printf '    scanned %s of %s, incomplete %s, ranges %s\n' "$(jq .scanned <<<"$a")" "$(jq .scan_limit <<<"$a")" \
     "$(jq .incomplete <<<"$a")" "$(jq -c '.ranges' <<<"$a")" >&2
   printf '    %s Lab records: %s\n' "$(jq '.records | length' <<<"$a")" \
@@ -631,7 +641,7 @@ check "admin: the deploy's spec is restored" lab_restores
 check "every Lab change of this run is in $AUDIT (lab-update, lab-preset, lab-reset ok; the refusals denied or error)" lab_audited
 
 ex_log "Console (K.4a): lake-sink, market-auditor and the lake"
-LAKE_T0=$(( $(date +%s) * 1000 ))
+LAKE_OFF0="$(audit_end)" || ex_die "reading the audit topic's end offset failed."
 SINK_PATH=/lab/lake-sink
 AUD_PATH=/lab/auditor
 comp() { api viewer /lab '.components[] | select(.name == "'"$1"'")'; } # a component's spec, desired and status
@@ -738,12 +748,13 @@ sink_crash_recovers() { # kill -9 with records in the open batches; the restart 
   jq -e --argjson b "$before" "$past" <<<"$c" >/dev/null \
     && comp_until lake-sink 60 '.instances[0].phase == "running" and .instances[0].age_s < 15 and '"$SYNCED"
 }
-auditor_clean() { # nothing missing, no duplicates, no broken bars, on records of both topics
+auditor_clean() { # nothing missing, no duplicates, no broken bars, on records of both topics (sim_date is null
+  # when the view began before market-sim published its first day: it then starts at the log start)
   local r
   r="$(api viewer /auditor/report)" || return 1
   printf '    %s\n' "$(jq -c '{clean, view: (.view | {sim_date, from_day_start, partitions}), topics: (.topics
     | map_values({records, keys, missing, duplicates, reordered, baseline_keys, poison, p99_s: .latency.p99_s}))}' <<<"$r")" >&2
-  jq -e '.clean and .view.sim_date != null and .topics["'"$T"'"].records > 0 and .topics["'"$Q"'"].records > 0' <<<"$r" >/dev/null
+  jq -e '.clean and .topics["'"$T"'"].records > 0 and .topics["'"$Q"'"].records > 0' <<<"$r" >/dev/null
 }
 group() { api viewer /groups/ex11.lake-sink; }
 sink_pause_grows_lag() { # pause keeps the partitions: no rebalance, commits frozen, lag grows
@@ -812,7 +823,7 @@ consumers_reset() { # tombstones: back to the Git defaults (the sink's batch bou
 }
 consumers_audited() {
   local a
-  a="$(api viewer "/topics/$AUDIT/messages?timestamp=$LAKE_T0&limit=500&filter=lab/")" || return 1
+  a="$(api viewer "/topics/$AUDIT/messages?partition=0&offset=$LAKE_OFF0&limit=500&filter=lab/")" || return 1
   printf '    %s\n' "$(jq -c '[.records[].value.data | select(.target == "lab/lake-sink" or .target == "lab/auditor")
     | "\(.target):\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
   jq -e --arg viewer "$(console_user viewer)" '[.records[].value.data] as $r
