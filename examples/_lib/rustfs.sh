@@ -131,7 +131,8 @@ ex_rustfs_apply() {
 
 ex_rustfs_delete() {
   local bucket="$1" sa script; shift
-  script="if rc bucket list root/ --json | grep -q '\"$bucket\"'; then rc bucket remove --force --dangerous --yes root/$bucket; fi"$'\n'
+  # One summary line instead of one line per object deleted.
+  script="if rc bucket list root/ --json | grep -q '\"$bucket\"'; then rc bucket remove --force --dangerous --yes root/$bucket >/tmp/rm.log; echo \"\$(grep -c '^deleted root/' /tmp/rm.log || true) objects deleted\"; grep -v '^deleted root/' /tmp/rm.log || true; fi"$'\n'
   for sa in "$@"; do
     script+="rc admin policy info root '$(_ex_rustfs_policy_name "$sa")' >/dev/null 2>&1 && rc admin policy rm root '$(_ex_rustfs_policy_name "$sa")' || true"$'\n'
   done

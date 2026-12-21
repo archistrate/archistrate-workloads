@@ -552,6 +552,14 @@ status.
 * **The console checks the lake against the group.** `/api/lake/coverage` lists the objects of a topic, computes each
   partition's batches, gaps and overlaps, and compares them with `ex11.lake-sink`'s committed offsets: an offset
   committed but in no object would be loss.
+* **Every Kafka client of a process rewrote one CA file.** `ex11-common` writes the token endpoint's CA bundle (system
+  roots + the kind gateway CA) to `/tmp/ex11-https-ca-<pid>.pem` for each client it configures, while librdkafka
+  threads of the earlier clients may read it. lake-sink makes five clients at start and logged `error adding trust
+  anchors` and one failed token fetch (likely K.3b's one-off `Local: Authentication failure` too). The file is now
+  written beside and renamed into place.
+* **Argo CD needs a Role for the PodMonitor.** The examples AppProject whitelists `PodMonitor` (P4), but the
+  controller's rights in the namespace come from the example's Role (`prereq/argocd-rbac.yaml`), which now lists
+  `monitoring.coreos.com/podmonitors`.
 
 ### 7.2 market-auditor (Rust, K.4)
 
