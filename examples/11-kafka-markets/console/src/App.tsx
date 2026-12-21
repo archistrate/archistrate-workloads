@@ -4,6 +4,7 @@ import { AUDIT_TOPIC, MeContext } from "./admin.tsx";
 import { Status } from "./components.tsx";
 import { Group, Groups } from "./groups.tsx";
 import { useApi } from "./hooks.ts";
+import { Lab } from "./lab.tsx";
 import { Messages, Tail } from "./messages.tsx";
 import { Broker, Overview, Partition, Topic, Topics } from "./pages.tsx";
 import { href, useLocation } from "./router.ts";
@@ -20,7 +21,7 @@ function Page({ route, query }: { route: string[]; query: URLSearchParams }) {
   if (a === "groups") return <Groups />;
   if (a === "acls") return <Acls />;
   if (a === "schemas" && b !== undefined) return <Schema name={b} />;
-  if (a === "lab") return <p className="muted">The Lab area (parameters, start/stop) arrives with Step K.3.</p>;
+  if (a === "lab") return <Lab />;
   return <Overview />;
 }
 

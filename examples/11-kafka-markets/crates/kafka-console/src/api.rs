@@ -45,6 +45,8 @@ pub struct AppState {
     pub auditor: Auditor,
     /// The cap on all scratch topics together, in bytes per broker (DESIGN §3.2).
     pub scratch_budget: i64,
+    /// The Lab area's view of the control plane (K.3b).
+    pub lab: Arc<crate::lab::Lab>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -60,6 +62,8 @@ pub enum ApiError {
     /// The resource's state forbids it (a group with members, a topic that exists): 409.
     Conflict(String),
     TooMany(String),
+    /// Not ready yet (the Lab area before the control topic is read): 503.
+    Unavailable(String),
     Upstream(anyhow::Error),
 }
 
@@ -80,6 +84,7 @@ impl ApiError {
             ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m.clone()),
             ApiError::Conflict(m) => (StatusCode::CONFLICT, m.clone()),
             ApiError::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m.clone()),
+            ApiError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m.clone()),
             ApiError::Upstream(e) => (StatusCode::BAD_GATEWAY, format!("{e:#}")),
         }
     }
@@ -921,7 +926,7 @@ pub async fn acls(_: Viewer, State(s): State<Shared>) -> ApiResult<Value> {
 
 impl AppState {
     /// Label matchers of the Strimzi cluster's metrics, plus `extra` (`,k="v"`).
-    fn metric_selector(&self, extra: &str) -> String {
+    pub(crate) fn metric_selector(&self, extra: &str) -> String {
         format!(
             "namespace={},strimzi_io_cluster={}{extra}",
             prom::quote(&self.kafka_namespace),

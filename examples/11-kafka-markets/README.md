@@ -20,6 +20,12 @@ grow, produce to and delete **scratch topics**, **delete records** before an off
 empty group. Every attempt, allowed or refused, lands in the audit topic `ex11.lab.audit.v1`. The broker's ACLs keep
 GitOps topics structurally read-only whatever the UI does.
 
+**What it adds (K.3b):** the console's **Lab** area, a form over the control plane: `market-sim`'s spec (what was
+asked, on the compacted `ex11.lab.control.v1`) next to its status (what it applied, on `ex11.lab.state.v1`). A
+`kafka-admins` member starts and stops production and changes every generator parameter, applies presets and resets to
+the Git defaults with a tombstone; viewers see it read-only. The settings survive pod restarts, because every
+component, and the BFF, re-reads both compacted topics from the start.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
 console (K.2–K.3b), the lake sink, auditor and lab consumers (K.4), Spark (K.5), the experiments (K.6) and ClickHouse
 (K.7).
@@ -91,9 +97,9 @@ that is the `oauth` listener through kgateway (`kafka-oauth.kind.archistrate.dev
 (`kubectl -n ex-11-kafka-markets get secret kafka-client-market-sim`). Use `--instance` with another name, so its
 checkpoint doesn't collide with the in-cluster `market-sim-0`.
 
-## The console (K.2a, K.2b, K.3a)
+## The console (K.2a, K.2b, K.3a, K.3b)
 
-**Cluster** area (the **Lab** area arrives in K.3b), for every signed-in user:
+**Cluster** area, for every signed-in user:
 * **Cluster:** id, Kafka and Strimzi versions, the **active controller** (the KRaft quorum leader), brokers with
   leader and partition counts, and each node's view of the metadata quorum (state, leader, epoch, high watermark,
   log end). Under KRaft, a metadata response names a random broker as "controller"; the page shows both.
@@ -139,6 +145,25 @@ Three layers refuse what the lab doesn't allow: the broker (the BFF's ACLs grant
 only on `ex11.scratch.`), the BFF's policy (the scratch caps, no structural change to a topic a `KafkaTopic` owns,
 the append-only audit topic, empty groups only), and the role.
 
+**Lab** area (DESIGN §5.1, §6; every signed-in user sees it, `kafka-admin` changes it):
+* **Status strip:** each component instance's phase, events/s, the spec's `generation` against the
+  `observed_generation` it reports (a **pending** badge until they match, and for changes it holds back, such as the
+  universe), and its last heartbeat.
+* **Producer: market-sim:** a form built from `control.v1.json` (the schema the BFF and `market-sim` enforce): each
+  field shows the spec (an **override** or the Git default; ↺ removes the override), the value the instance
+  applied, the Git default, and when a change applies: live (`running`, `speed`, `rate`, skew, late, out-of-order and
+  poison percentages…), at the **next simulated day** (`universe`, `seed`), or with a **new producer session**
+  (`delivery`, `acks`, `linger_ms`). **Start / Stop production** flips `running`.
+* **Presets:** `default` (universe, speed and rate back to the Git defaults), `small-fast` (22 instruments at 60×),
+  `burst` (10× the default rate). **Reset** writes a **tombstone** on the component's key, so compaction keeps only it
+  and every field is the Git default; its generation rides in the `ex11_generation` header.
+* **Platform (read-only):** Cruise Control (switched by a platform script, P9, because it rolls the shared brokers),
+  Kafka Exporter and the metrics reporter.
+* Changes that disrupt the data (`universe`, `seed`, `delivery`, `partitioner`, `key_mode`, and a preset or reset
+  that changes them) need the component's name typed as a confirmation. The BFF resolves each change with
+  `market-sim`'s own rules (`acks` 0/1 only without idempotence), writes the next `generation`, and audits it as
+  `lab-update`, `lab-preset` or `lab-reset` on target `lab/market-sim`.
+
 Kafka has no API for replica sizes or the quorum that librdkafka speaks, so those come from Prometheus (platform P8:
 Strimzi Metrics Reporter + Kafka Exporter). Its series carry the topic as `ex11_markets_trades_v1`: the reporter
 sanitizes `.` to `_`, which is why Kafka warns against topic names that differ only in those two characters.
@@ -150,7 +175,7 @@ kubectl -n ex-11-kafka-markets get secret console-users -o jsonpath='{.data.view
 # then open https://kafka-lab.kind.archistrate.dev as ex-11-kafka-markets-viewer
 ```
 
-`ex-11-kafka-markets-admin` (`kafka-admins`) also gets the admin actions; `ex-11-kafka-markets-nobody` gets 403 from
+`ex-11-kafka-markets-admin` (`kafka-admins`) also gets the admin actions and changes the Lab; `ex-11-kafka-markets-nobody` gets 403 from
 oauth2-proxy. Members of the platform groups `kafka-viewers`/`kafka-admins` (for example `platform-admin`) can sign in
 too. The UI builds with `cd console && npm ci && npm run build`; `npm run dev` proxies `/api` to a BFF on
 `localhost:8080`.
@@ -173,12 +198,13 @@ writes the first control record (`EX11_UNIVERSE`, `EX11_SPEED`, `EX11_RATE`, `EX
 `manifests/`. For the console it also generates the sign-in client's and oauth2-proxy's cookie secrets, applies the
 console's read Role in `kafka`, and creates the three throwaway users. Re-running it resets `market-sim`'s spec to the Git defaults plus those overrides.
 
-Change the spec live without the console (K.3), as the console's identity:
+Change the spec without the console (the Lab area does the same), as the console's identity:
 
 ```bash
 source examples/11-kafka-markets/lib.sh
 lab console-bff control --spec '{"running": true, "rate": 400, "speed": 20}'
 lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "target": "ex11.scratch.demo", "pace": "max"}'
+lab console-bff control --delete   # a tombstone: back to the Git defaults
 ```
 
 ### Expected `verify.sh` output
@@ -251,6 +277,19 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
   ok   admin: deleting records from the audit trail is refused (403)
   ok   admin: deletes ex11.scratch.verify.k3a-<run> (a wrong typed confirmation is refused first, 400)
   ok   every action of this run is in ex11.lab.audit.v1: 7 kinds ok, the refusals denied or error, valid audit.v1 with CloudEvents headers
+==> Console (K.3b): the Lab area, over ex11.lab.control.v1 and ex11.lab.state.v1
+  ok   viewer: the Lab shows market-sim's spec next to its status (market-sim-0 running, in sync) and the platform switches
+  ok   viewer: changing the Lab is refused (403)
+  ok   admin: a spec outside control.v1.json is refused (rate 5000: 400)
+  ok   admin: acks=1 without a delivery mode that allows it is refused (400)
+  ok   admin: stops production: market-sim reports stopped, and ex11.markets.trades.v1 doesn't grow for 10 s
+  ok   admin: starts it with rate 400 and speed 20 in one change, applied live; ex11.markets.trades.v1 grows again
+  ok   admin: universe 150 needs the typed confirmation, then is pending until the next simulated day
+  ok   the settings survive restarts of market-sim and of the BFF (same generation, rate, speed, pending universe)
+  ok   admin: preset burst applies live (rate 2000); small-fast without the confirmation is refused (400)
+  ok   admin: reset to the Git defaults (a tombstone; refused without the confirmation first): nothing pending
+  ok   admin: the deploy's spec is restored
+  ok   every Lab change of this run is in ex11.lab.audit.v1 (lab-update, lab-preset, lab-reset ok; the refusals denied or error)
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
   ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
@@ -271,14 +310,15 @@ the offsets check waits up to 7 minutes. The K.2b checks add about 2 minutes: tw
 groups `ex11.lab.verify.classic` and `ex11.lab.verify.consumer` for 120 s (verify deletes them at the end), and Kafka
 Exporter's lag reaches Prometheus at its scrape interval. The K.3a checks add about a minute: a third reader holds
 `ex11.lab.verify.reset-<run>` for 45 s so the reset is first refused, then allowed once the group is empty. `<run>` is
-the run's Unix time, so each run's audit records are told apart.
+the run's Unix time, so each run's audit records are told apart. The K.3b checks add 1–2 minutes: they restart
+`market-sim-0` and the BFF, and end by writing the deploy's spec back.
 
 ## Identities
 
 | Component | Keycloak client = KafkaUser | Used for |
 |---|---|---|
 | market-sim | `ex-11-kafka-markets-market-sim` | the stream; a negative check |
-| console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads (metadata, records, tails, groups) and admin actions (scratch topics, delete records, offset resets, the audit trail); the first control record; teardown's cleanup and proof |
+| console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads (metadata, records, tails, groups) and admin actions (scratch topics, delete records, offset resets, the audit trail); the Lab area's control records (and the first one, from `deploy.sh`); teardown's cleanup and proof |
 | auditor | `ex-11-kafka-markets-auditor` | a negative check (read-only identity writing) |
 | ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
 

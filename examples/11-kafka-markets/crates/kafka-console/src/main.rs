@@ -24,6 +24,7 @@ mod browse;
 mod groups;
 mod kafka;
 mod kube;
+mod lab;
 mod prom;
 
 use std::sync::Arc;
@@ -108,7 +109,9 @@ async fn main() -> Result<()> {
         shutting_down: shutting_down.clone(),
         auditor: audit::Auditor::new(audit::producer(&kafka_env)?),
         scratch_budget: scratch_budget_mib << 20,
+        lab: Arc::new(lab::Lab::new()?),
     });
+    lab::spawn_reader(state.lab.clone(), kafka_env.clone());
     tracing::info!(
         principal = kafka_env.principal(),
         issuer,
@@ -162,6 +165,9 @@ async fn main() -> Result<()> {
         .route("/scratch", get(admin::scratch))
         .route("/schemas/{name}", get(api::schema))
         .route("/acls", get(api::acls))
+        .route("/lab", get(lab::overview))
+        .route("/lab/{component}", patch(lab::update).delete(lab::reset))
+        .route("/lab/{component}/presets/{preset}", post(lab::preset))
         .fallback(|| async {
             (
                 StatusCode::NOT_FOUND,

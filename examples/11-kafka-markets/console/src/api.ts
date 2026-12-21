@@ -300,6 +300,85 @@ export interface ResetPlan {
   partitions: ResetRow[];
 }
 
+// ---- the Lab area (K.3b, crates/kafka-console/src/lab.rs)
+
+export interface LabPreset {
+  name: string;
+  description: string;
+  patch: Record<string, unknown>;
+}
+
+export interface LabControl {
+  generation: number;
+  reset: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+  spec: Record<string, unknown>;
+  offset: number;
+}
+
+export interface SimPosition {
+  sim_date: string;
+  step: number;
+  sim_time?: string;
+}
+
+export interface LabInstance {
+  instance: string;
+  updated_at: string;
+  age_s: number | null;
+  in_sync: boolean;
+  observed_generation: number;
+  phase: string;
+  effective: Record<string, unknown>;
+  config_hash?: string;
+  position?: SimPosition;
+  checkpoint?: SimPosition;
+  rates?: { events_per_s: number; trades_per_s: number; quotes_per_s: number };
+  totals?: Record<string, number>;
+  pending?: Record<string, unknown>;
+  message?: string;
+}
+
+export interface LabComponent {
+  name: string;
+  title: string;
+  role: string;
+  schema: { name: string; def: string };
+  defaults: Record<string, unknown>;
+  applies: Record<string, string>;
+  disruptive: string[];
+  presets: LabPreset[];
+  control: LabControl | null;
+  generation: number | null;
+  desired: Record<string, unknown> | null;
+  desired_error: string | null;
+  instances: LabInstance[];
+}
+
+export interface LabView {
+  loaded: boolean;
+  components: LabComponent[];
+  platform: {
+    kafka: string | null;
+    cruise_control: { enabled: boolean | null; switch: string };
+    kafka_exporter: { configured: boolean | null; series: number };
+    metrics_reporter: { type: string | null; brokers_reporting: number };
+    prometheus: boolean;
+  };
+}
+
+export interface LabChange {
+  component: string;
+  generation: number;
+  offset: number;
+  reset: boolean;
+  spec: Record<string, unknown>;
+  desired: Record<string, unknown>;
+  disruptive: string[];
+  pending_until_next_day: string[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {

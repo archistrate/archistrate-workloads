@@ -950,6 +950,7 @@ dependencies = [
  "chrono",
  "ex11-common",
  "futures-util",
+ "market-sim",
  "openssl",
  "rdkafka",
  "reqwest",

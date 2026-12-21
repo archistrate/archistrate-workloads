@@ -18,6 +18,12 @@
 # moves), and resets an empty group (refused while it has a member); the BFF
 # refuses viewers, a missing CSRF header, GitOps topics, the scratch budget and
 # the audit topic; every attempt of the run is in ex11.lab.audit.v1.
+# K.3b (the Lab area): the viewer reads market-sim's spec next to its status; the
+# admin stops and starts production, changes rate and speed live and the universe
+# (pending until the next simulated day, after a typed confirmation), applies a
+# preset and resets to the Git defaults (a tombstone); the settings survive a
+# restart of market-sim and of the BFF; the BFF refuses viewers and specs outside
+# control.v1.json; every Lab change is audited. The deploy's spec is restored.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -487,6 +493,118 @@ check "admin: deleting records from the audit trail is refused (403)" \
 check "admin: deletes $S (a wrong typed confirmation is refused first, 400)" admin_deletes_topic
 check "every action of this run is in $AUDIT: 7 kinds ok, the refusals denied or error, valid audit.v1 with CloudEvents headers" \
   audit_has_every_action
+
+ex_log "Console (K.3b): the Lab area, over ex11.lab.control.v1 and ex11.lab.state.v1"
+LAB_T0=$(( $(date +%s) * 1000 ))
+LAB_PATH=/lab/market-sim
+ms() { api viewer /lab '.components[] | select(.name == "market-sim")'; } # market-sim's spec, desired and status
+lab_until() { # <seconds> <jq predicate on ms>: poll the Lab view
+  local deadline=$((SECONDS + $1)) m=""
+  while (( SECONDS < deadline )); do
+    m="$(ms 2>/dev/null)" && jq -e "$2" <<<"$m" >/dev/null && {
+      printf '    generation %s, status %s\n' "$(jq -c .generation <<<"$m")" \
+        "$(jq -c '.instances[0] | {phase, observed_generation, in_sync, age_s, pending,
+          effective: (.effective | {running, rate, speed, universe})}' <<<"$m")" >&2
+      return 0
+    }
+    sleep 2
+  done
+  printf '    not reached in %ss: %s\n' "$1" "$(jq -c '{generation, control, instances}' <<<"$m" 2>/dev/null | head -c 600)" >&2
+  return 1
+}
+IN_SYNC='.instances[0].in_sync and .instances[0].age_s < 30'
+trades_end() { api viewer "/topics/$T" '[.partitions[].log_end_offset] | add'; }
+lab_view() {
+  lab_until 30 '.control != null and .desired.universe != null and (.instances | length) == 1
+    and .instances[0].instance == "market-sim-0" and .instances[0].phase == "running" and '"$IN_SYNC" \
+    && ms >"$JAR_DIR/lab-start.json" \
+    && api viewer /lab '.loaded and .platform.prometheus and .platform.metrics_reporter.brokers_reporting == 3
+      and .platform.cruise_control.enabled == false' >/dev/null
+}
+lab_stops() { # running=false: phase stopped, and no trades for 10 s
+  local a b
+  sends admin 200 PATCH "$LAB_PATH" '{"spec":{"running":false}}' '.disruptive == []' \
+    && lab_until 30 '.instances[0].phase == "stopped" and '"$IN_SYNC" || return 1
+  sleep 3; a="$(trades_end)" || return 1
+  sleep 10; b="$(trades_end)" || return 1
+  printf '    %s log end: %s, 10 s later %s\n' "$T" "$a" "$b" >&2
+  [[ "$a" == "$b" ]]
+}
+lab_starts_live() { # running, rate and speed in one change, applied live; trades flow again
+  local a
+  a="$(trades_end)" || return 1
+  sends admin 200 PATCH "$LAB_PATH" '{"spec":{"running":true,"rate":400,"speed":20}}' '.pending_until_next_day == []' \
+    && lab_until 45 '.instances[0].phase == "running" and .instances[0].effective.rate == 400
+      and .instances[0].effective.speed == 20 and '"$IN_SYNC" \
+    && sleep 5 && (( $(trades_end) > a ))
+}
+lab_universe() { # disruptive: refused without the typed confirmation, then pending until the next simulated day
+  sends admin 400 PATCH "$LAB_PATH" '{"spec":{"universe":150}}' '.error | contains("universe")' \
+    && sends admin 200 PATCH "$LAB_PATH" '{"spec":{"universe":150},"confirm":"market-sim"}' \
+      '.disruptive == ["universe"] and .pending_until_next_day == ["universe"]' \
+    && lab_until 30 '.instances[0].pending.universe == 150 and .desired.universe == 150 and '"$IN_SYNC"
+}
+lab_survives_restarts() { # market-sim and the BFF re-read the control topic; nothing changes
+  local g
+  g="$(ms | jq .generation)" || return 1
+  kubectl -n "$EX_NAMESPACE" delete pod market-sim-0 --wait=true >/dev/null \
+    && kubectl -n "$EX_NAMESPACE" rollout status statefulset/market-sim --timeout=180s >/dev/null \
+    && kubectl -n "$EX_NAMESPACE" rollout restart deployment/kafka-console >/dev/null \
+    && kubectl -n "$EX_NAMESPACE" rollout status deployment/kafka-console --timeout=180s >/dev/null \
+    && lab_until 120 '.generation == '"$g"' and .instances[0].phase == "running" and .instances[0].effective.rate == 400
+      and .instances[0].effective.speed == 20 and .instances[0].pending.universe == 150 and .instances[0].age_s < 10
+      and .instances[0].in_sync'
+}
+lab_presets() { # burst is live; small-fast changes the universe, so it needs the confirmation
+  sends admin 400 POST "$LAB_PATH/presets/small-fast" '{}' '.error | contains("confirm")' \
+    && sends admin 200 POST "$LAB_PATH/presets/burst" '{}' '.spec.rate == 2000 and .spec.universe == 150' \
+    && lab_until 30 '.instances[0].effective.rate == 2000 and '"$IN_SYNC"
+}
+lab_resets() { # a tombstone: every field back to the Git default, nothing pending
+  sends admin 400 DELETE "$LAB_PATH" '{}' '.error | contains("universe")' \
+    && sends admin 200 DELETE "$LAB_PATH" '{"confirm":"market-sim"}' '.reset and .spec == {}' \
+    && lab_until 30 '.control.reset and .control.spec == {} and .desired == .defaults
+      and (.instances[0].effective | {rate, speed, universe}) == (.defaults | {rate, speed, universe})
+      and (.instances[0].pending // {}) == {} and '"$IN_SYNC"
+}
+lab_restores() { # the deploy's spec again, as the next generation
+  local spec
+  spec="$(jq -c '.control.spec' "$JAR_DIR/lab-start.json")" || return 1
+  sends admin 200 PATCH "$LAB_PATH" '{"spec":'"$spec"',"confirm":"market-sim"}' \
+    && lab_until 30 '.control.spec == '"$spec"' and .control.reset == false and '"$IN_SYNC"
+}
+lab_audited() { # this run's Lab records in the audit topic
+  local a
+  a="$(api viewer "/topics/$AUDIT/messages?timestamp=$LAB_T0&limit=500&filter=lab/market-sim")" || return 1
+  printf '    %s Lab records: %s\n' "$(jq '.records | length' <<<"$a")" \
+    "$(jq -c '[.records[].value.data | "\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
+  jq -e --arg admin "$(console_user admin)" --arg viewer "$(console_user viewer)" '
+    [.records[].value.data | select(.target == "lab/market-sim")] as $r
+    | all(.records[]; .schema == "audit.v1" and .schema_error == null)
+    and ([$r[] | select(.result == "ok" and .username == $admin) | .action] | unique) == ["lab-preset", "lab-reset", "lab-update"]
+    and ([$r[] | select(.action == "lab-update" and .result == "ok")] | length) == 4
+    and any($r[]; .action == "lab-update" and .result == "ok" and .after.spec.running == false and .before.generation != null)
+    and any($r[]; .action == "lab-reset" and .result == "ok" and .after.reset)
+    and any($r[]; .action == "lab-update" and .result == "denied" and .username == $viewer)
+    and any($r[]; .action == "lab-update" and .result == "error" and (.message | contains("control.v1")))
+    and any($r[]; .action == "lab-preset" and .result == "error" and (.message | contains("confirm")))' <<<"$a" >/dev/null
+}
+
+check "viewer: the Lab shows market-sim's spec next to its status (market-sim-0 running, in sync) and the platform switches" lab_view
+check "viewer: changing the Lab is refused (403)" \
+  sends viewer 403 PATCH "$LAB_PATH" '{"spec":{"rate":300}}' '.error | contains("kafka-admin")'
+check "admin: a spec outside control.v1.json is refused (rate 5000: 400)" \
+  sends admin 400 PATCH "$LAB_PATH" '{"spec":{"rate":5000}}' '.error | contains("control.v1")'
+check "admin: acks=1 without a delivery mode that allows it is refused (400)" \
+  sends admin 400 PATCH "$LAB_PATH" '{"spec":{"acks":"1"}}'
+check "admin: stops production: market-sim reports stopped, and $T doesn't grow for 10 s" lab_stops
+check "admin: starts it with rate 400 and speed 20 in one change, applied live; $T grows again" lab_starts_live
+check "admin: universe 150 needs the typed confirmation, then is pending until the next simulated day" lab_universe
+check "the settings survive restarts of market-sim and of the BFF (same generation, rate, speed, pending universe)" lab_survives_restarts
+check "admin: preset burst applies live (rate 2000); small-fast without the confirmation is refused (400)" lab_presets
+check "admin: reset to the Git defaults (a tombstone; refused without the confirmation first): nothing pending" lab_resets
+check "admin: the deploy's spec is restored" lab_restores
+check "every Lab change of this run is in $AUDIT (lab-update, lab-preset, lab-reset ok; the refusals denied or error)" lab_audited
 
 ex_log "Console negative checks"
 check "nobody ($(console_user nobody), no Kafka role) is refused by oauth2-proxy (403)" signs_in nobody 403

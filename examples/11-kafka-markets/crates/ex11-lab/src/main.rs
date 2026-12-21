@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use ex11_common::control::{ControlKind, ControlRecord};
+use ex11_common::control::{ControlKind, ControlRecord, GENERATION_HEADER, header_generation};
 use ex11_common::kafka::{Acks, KafkaEnv, ProducerSettings};
 use ex11_common::murmur2::partition_for_key;
 use ex11_common::{schemas, topics};
@@ -19,7 +19,7 @@ use rdkafka::client::{Client, DefaultClientContext};
 use rdkafka::config::RDKafkaLogLevel;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
-use rdkafka::message::Message;
+use rdkafka::message::{Header, Message, OwnedHeaders};
 use rdkafka::producer::{FutureProducer, FutureRecord};
 use rdkafka::util::Timeout;
 use rdkafka::{ClientContext, Offset, TopicPartitionList};
@@ -539,10 +539,12 @@ fn current_generation(env: &KafkaEnv, key: &str) -> Result<Option<u64>> {
                 }
             };
             if m.key() == Some(key.as_bytes()) {
-                generation = m
-                    .payload()
-                    .and_then(|p| serde_json::from_slice::<ControlRecord>(p).ok())
-                    .map(|r| r.generation);
+                generation = match m.payload() {
+                    Some(p) => serde_json::from_slice::<ControlRecord>(p)
+                        .ok()
+                        .map(|r| r.generation),
+                    None => header_generation(m.headers()),
+                };
             }
             if m.offset() + 1 >= high {
                 return Ok(generation);
@@ -593,13 +595,19 @@ async fn control(
     };
     let p: FutureProducer = env.producer(&settings)?.create()?;
     let mut rec = FutureRecord::to(topics::CONTROL).key(&key);
-    if let Some(v) = &payload {
-        rec = rec.payload(v);
+    match &payload {
+        Some(v) => rec = rec.payload(v),
+        None => {
+            rec = rec.headers(OwnedHeaders::new().insert(Header {
+                key: GENERATION_HEADER,
+                value: Some(generation.to_string().as_bytes()),
+            }))
+        }
     }
     match p.send(rec, Timeout::After(TIMEOUT)).await {
         Ok(d) => {
             let what = if delete {
-                "tombstone".to_owned()
+                format!("tombstone (generation {generation})")
             } else {
                 format!("generation {generation}: {spec}")
             };

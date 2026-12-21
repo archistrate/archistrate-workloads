@@ -20,9 +20,9 @@ export function useIsAdmin(): boolean {
   return useContext(MeContext)?.admin === true;
 }
 
-type Result = { kind: "ok" | "error"; text: ReactNode } | null;
+export type Result = { kind: "ok" | "error"; text: ReactNode } | null;
 
-function useAction() {
+export function useAction() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>(null);
   const run = async (action: () => Promise<ReactNode>) => {
@@ -39,13 +39,13 @@ function useAction() {
   return { busy, result, run };
 }
 
-function Outcome({ result }: { result: Result }) {
+export function Outcome({ result }: { result: Result }) {
   if (result === null) return null;
   return <div className={result.kind === "ok" ? "outcome ok" : "outcome error"}>{result.text}</div>;
 }
 
 // A typed confirmation: the button arms once `expected` is typed exactly.
-function Confirm({
+export function Confirm({
   expected,
   label,
   busy,

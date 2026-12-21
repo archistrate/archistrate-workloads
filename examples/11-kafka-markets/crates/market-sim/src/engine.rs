@@ -311,9 +311,8 @@ impl Engine {
             self.control_error = view.error.clone();
             return Ok(());
         };
-        if *generation == self.generation && view.error.is_none() && self.control_error.is_none() {
-            return Ok(());
-        }
+        // No shortcut on an unchanged generation: a reset without a generation header
+        // (an empty spec) can share its generation with the record it replaces.
         let next = match self.base.apply(spec) {
             Ok(k) => k,
             Err(e) => {
