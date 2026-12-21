@@ -374,7 +374,7 @@ groups `ex11.lab.verify.classic` and `ex11.lab.verify.consumer` for 120 s (verif
 Exporter's lag reaches Prometheus at its scrape interval. The K.3a checks add about a minute: a third reader holds
 `ex11.lab.verify.reset-<run>` for 45 s so the reset is first refused, then allowed once the group is empty. `<run>` is
 the run's Unix time, so each run's audit records are told apart. The K.3b checks add 1–2 minutes: they restart
-`market-sim-0` and the BFF, and end by writing the deploy's spec back. The K.4a checks add 5–15 minutes: the sink's
+`market-sim-0` and the BFF, and end by writing the deploy's spec back. The K.4a checks add 5–20 minutes: the sink's
 first batch keeps the 300 s rotation it opened with, the crash and pause checks wait for new batches, and three
 checks wait out the night between simulated days (up to 6 minutes) because no batch closes without new records.
 

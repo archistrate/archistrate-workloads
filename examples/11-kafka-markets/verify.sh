@@ -677,7 +677,7 @@ cov() { api viewer "/lake/coverage?topic=$T"; }
 cov_line() { jq -c '{clean, objects, partitions: [.partitions[] | {partition, first, last, batches, committed, gaps,
   overlaps, committed_not_in_lake}]}' <<<"$1" | head -c 1200; }
 lake_lands() { # objects for every partition of trades, the coverage clean (a batch opened at 300 s closes first)
-  local deadline=$((SECONDS + 420)) c=""
+  local deadline=$((SECONDS + 720)) c=""
   while (( SECONDS < deadline )); do
     c="$(cov 2>/dev/null)" && jq -e '.clean and (.partitions | length) == 6
         and all(.partitions[]; .objects > 0 and .committed != null)' <<<"$c" >/dev/null && {
@@ -687,7 +687,7 @@ lake_lands() { # objects for every partition of trades, the coverage clean (a ba
     }
     sleep 10
   done
-  printf '    not reached in 420 s: %s\n' "$(cov_line "$c" 2>/dev/null)" >&2
+  printf '    not reached in 720 s: %s\n' "$(cov_line "$c" 2>/dev/null)" >&2
   return 1
 }
 lake_in_rustfs() { # the same objects, listed with RustFS's root keys
@@ -725,7 +725,8 @@ sink_crash_recovers() { # kill -9 with records in the open batches; the restart 
   # Every partition uploads past where the old pod stopped, and the lake stays clean.
   # shellcheck disable=SC2016 # jq's own variables
   local past='.clean and all(.partitions[]; . as $p | .last > ([$b.partitions[] | select(.partition == $p.partition) | .last // -1] | first))'
-  deadline=$((SECONDS + 240))
+  # A night (5 minutes without records) can start meanwhile: no batch closes until the next day.
+  deadline=$((SECONDS + 600))
   while (( SECONDS < deadline )); do
     c="$(cov 2>/dev/null)" && jq -e --argjson b "$before" "$past" <<<"$c" >/dev/null && break
     sleep 10
@@ -762,7 +763,7 @@ sink_resume_drains() { # every partition commits past the log end it had when re
   ends="$(group | jq -c '[.partitions[] | {key: (.partition | tostring), value: .log_end}] | from_entries')" || return 1
   sends admin 200 PATCH "$SINK_PATH" '{"spec":{"running":null}}' \
     && comp_until lake-sink 30 '.instances[0].phase == "running" and (.instances[0].consumer.paused | not) and '"$SYNCED" || return 1
-  deadline=$((SECONDS + 150))
+  deadline=$((SECONDS + 480)) # spans a night, as above
   while (( SECONDS < deadline )); do
     g="$(group)" && jq -e --argjson e "$ends" 'all(.partitions[]; .committed >= $e[.partition | tostring])' <<<"$g" >/dev/null && {
       printf '    drained: lag %s, every partition committed past %s\n' "$(jq .total_lag <<<"$g")" "$ends" >&2
@@ -770,7 +771,7 @@ sink_resume_drains() { # every partition commits past the log end it had when re
     }
     sleep 5
   done
-  printf '    not drained in 150 s: resumed at %s, now %s\n' "$ends" "$(jq -c '[.partitions[] | {partition, committed}]' <<<"$g")" >&2
+  printf '    not drained in 480 s: resumed at %s, now %s\n' "$ends" "$(jq -c '[.partitions[] | {partition, committed}]' <<<"$g")" >&2
   return 1
 }
 aud_records() { api viewer /auditor/report '[.topics[].records] | add'; }
