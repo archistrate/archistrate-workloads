@@ -287,14 +287,16 @@ mod tests {
         let extra = dir.join("extra.pem");
         let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".repeat(200);
         std::fs::write(&extra, &pem).unwrap();
-        let expected = std::fs::read(https_ca_bundle(&[extra.clone()]).unwrap().unwrap()).unwrap();
-        let path = https_ca_bundle(&[extra.clone()]).unwrap().unwrap();
+        let path = https_ca_bundle(std::slice::from_ref(&extra))
+            .unwrap()
+            .unwrap();
+        let expected = std::fs::read(&path).unwrap();
         let writers: Vec<_> = (0..4)
             .map(|_| {
                 let extra = extra.clone();
                 std::thread::spawn(move || {
                     for _ in 0..50 {
-                        https_ca_bundle(&[extra.clone()]).unwrap();
+                        https_ca_bundle(std::slice::from_ref(&extra)).unwrap();
                     }
                 })
             })
