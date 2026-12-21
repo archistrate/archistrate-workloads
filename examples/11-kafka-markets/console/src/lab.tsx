@@ -123,8 +123,10 @@ function Input({
   onChange: (v: unknown) => void;
 }) {
   if (schema.enum) {
+    const unset = value === undefined || value === null;
     return (
-      <select value={String(value ?? "")} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+      <select value={unset ? "" : String(value)} disabled={disabled} onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}>
+        {unset && <option value="">– (not set)</option>}
         {schema.enum.map((e) => (
           <option key={String(e)} value={String(e)}>
             {String(e)}
@@ -318,7 +320,8 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
       const r = await call();
       setDraft({});
       onDone();
-      const later = r.pending_until_next_day.length > 0 ? ` ${r.pending_until_next_day.join(", ")} apply at the next simulated day.` : "";
+      const p = r.pending_until_next_day;
+      const later = p.length > 0 ? ` ${p.join(" and ")} ${p.length > 1 ? "apply" : "applies"} at the next simulated day.` : "";
       return `${label}: generation ${r.generation} written to ex11.lab.control.v1 (offset ${r.offset}).${later}`;
     });
   const path = `/lab/${encodeURIComponent(c.name)}`;
@@ -393,7 +396,10 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
                   )}
                   {problems[k] && <span className="error small"> {problems[k]}</span>}
                 </td>
-                <td className={differs ? "mono pending" : "mono"}>{show(applied)}</td>
+                <td className={differs ? "mono pending" : "mono"}>
+                  {show(applied)}
+                  {inst?.pending?.[k] !== undefined && <span className="small"> → {show(inst.pending[k])} ({c.applies[k] ?? "later"})</span>}
+                </td>
                 <td className="mono muted">{show(c.defaults[k])}</td>
                 <td className="small">{c.applies[k] ?? "live"}</td>
               </tr>
@@ -465,7 +471,8 @@ function Platform({ p }: { p: LabView["platform"] }) {
         </dd>
         <dt>Kafka Exporter</dt>
         <dd>
-          {yes(p.kafka_exporter.configured, "configured", "not configured")} {p.kafka_exporter.series} broker series in Prometheus
+          {yes(p.kafka_exporter.configured, "configured", "not configured")}{" "}
+          {p.kafka_exporter.series > 0 ? "reporting to Prometheus" : "no series in Prometheus"}
         </dd>
         <dt>Metrics reporter</dt>
         <dd>

@@ -465,6 +465,9 @@ status.
   `control.v1.json` now requires a non-idempotent `delivery` next to `acks` 0/1, and the BFF also resolves every
   change with `market-sim`'s own `Knobs::apply` (the crate is a library), so the form, the BFF and the component
   agree.
+* **`effective` showed the requested universe.** `market-sim` reported its requested knobs as `effective`, so a
+  universe change looked applied while the market still ran the old names until the next day. `effective` now has
+  the running day's `universe` and `seed`; the requested ones stay in `pending` until the day turns.
 * **Typed confirmation**, beyond the list above: `seed` (restarts the market at `start_date`) and `key_mode` (null
   keys spread a security over every partition, like a `partitioner` change). A preset or reset needs it when it
   changes one of them.

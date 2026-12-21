@@ -176,6 +176,15 @@ impl Engine {
         )
     }
 
+    /// The knobs in force: `universe` and `seed` are the running day's until the
+    /// next simulated day; the requested values wait in `pending` (DESIGN §6).
+    fn effective(&self) -> serde_json::Value {
+        let mut k = self.knobs.clone();
+        k.universe = self.sim.universe();
+        k.seed = self.sim.seed();
+        serde_json::to_value(&k).unwrap_or_default()
+    }
+
     fn status(&self, phase: Phase) -> OutRecord {
         let mut pending = serde_json::Map::new();
         if self.knobs.universe != self.sim.universe() {
@@ -191,7 +200,7 @@ impl Engine {
             body: StateBody::Status(Status {
                 observed_generation: self.generation,
                 phase,
-                effective: serde_json::to_value(&self.knobs).unwrap_or_default(),
+                effective: self.effective(),
                 config_hash: Some(self.config_hash()),
                 position: Some(self.position()),
                 checkpoint: self.checkpoint.clone(),
@@ -336,7 +345,7 @@ impl Engine {
         self.render.key_mode = self.knobs.key_mode;
         self.render.partitioner = self.knobs.partitioner;
         self.event("spec-applied", serde_json::json!({
-            "generation": generation, "effective": self.knobs,
+            "generation": generation, "effective": self.effective(),
             "pending": { "universe": self.knobs.universe != self.sim.universe(), "seed": self.knobs.seed != self.sim.seed() },
         }))
         .await;

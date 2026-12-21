@@ -542,7 +542,8 @@ lab_universe() { # disruptive: refused without the typed confirmation, then pend
   sends admin 400 PATCH "$LAB_PATH" '{"spec":{"universe":150}}' '.error | contains("universe")' \
     && sends admin 200 PATCH "$LAB_PATH" '{"spec":{"universe":150},"confirm":"market-sim"}' \
       '.disruptive == ["universe"] and .pending_until_next_day == ["universe"]' \
-    && lab_until 30 '.instances[0].pending.universe == 150 and .desired.universe == 150 and '"$IN_SYNC"
+    && lab_until 30 '.instances[0].pending.universe == 150 and .instances[0].effective.universe != 150
+      and .desired.universe == 150 and '"$IN_SYNC"
 }
 lab_survives_restarts() { # market-sim and the BFF re-read the control topic; nothing changes
   local g
