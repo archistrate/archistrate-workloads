@@ -187,17 +187,41 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
   ok   viewer: ex11.markets.trades.v1 partitions (leaders, ISR 3, log end > 0), its KafkaTopic and min.insync.replicas=2
   ok   viewer: ex11.markets.trades.v1 partition sizes and rates from Prometheus
   ok   viewer: partition ex11.markets.trades.v1/0 has 3 in-sync replicas and one leader
+==> Console (K.2b): messages, live tail, consumer groups, schemas, ACLs
+  ok   viewer: messages of ex11.markets.trades.v1/0 from an offset (20 in order, decoded JSON valid against trade.v1, CloudEvents headers)
+  ok   viewer: the newest 30 messages of ex11.markets.trades.v1 across its 6 partitions
+  ok   viewer: messages of ex11.markets.trades.v1 since a timestamp (ListOffsets by time)
+  ok   viewer: messages by key read only the key's murmur2 partition (= the partition it was found on)
+  ok   viewer: the content filter /security_id=<key> returns only that security, within the 10k scan bound
+  ok   viewer: a live tail streams start, records and end events (SSE through kgateway and oauth2-proxy)
+  ok   the tails moved no offsets: the console's reader group ex11.console.reader doesn't exist (404)
+  ok   viewer: a 4th live tail while 3 are open is refused (429)
+  ok   groups ex11.lab.verify.classic and ex11.lab.verify.consumer are Stable with one member each
+  ok   viewer: ex11.lab.verify.classic (classic) has lag on each of the 6 partitions of ex11.markets.trades.v1, all assigned
+  ok   viewer: ex11.lab.verify.consumer (consumer, KIP-848) has lag on each of the 6 partitions of ex11.markets.trades.v1, all assigned
+  ok   viewer: ex11.lab.verify.classic's lag history from Kafka Exporter (Prometheus), per partition
+  ok   viewer: ex11.markets.trades.v1's schema is trade.v1, served from Git
+  ok   viewer: ACLs: market-sim writes and the auditor reads ex11.markets.trades.v1; the 4 ex11 KafkaUsers are listed
   ok   the admin (ex-11-kafka-markets-admin) signs in and is kafka-admin
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
+  ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
+  ok   viewer: a group outside ex11 is not found (404)
+  ok   viewer: an offset without a partition is refused (400)
   ok   the BFF refuses a request without a token (401)
   ok   the BFF refuses a malformed token (401)
   ok   the BFF refuses a token issued to another client, ex-11-kafka-markets-console-bff (401)
+  ok   the BFF refuses a live tail without a token (401)
+==> The verification groups
+  ok   both group readers ran to the end and left their groups
+  ok   the verification groups are deleted (as ex-11-kafka-markets-console-bff)
 ==> All checks passed.
 ```
 
 Offsets advance only during a simulated session: right after a session ends, the night gap lasts 5 wall minutes, so
-the offsets check waits up to 7 minutes.
+the offsets check waits up to 7 minutes. The K.2b checks add about 2 minutes: two `ex11-lab consume` Jobs hold the
+groups `ex11.lab.verify.classic` and `ex11.lab.verify.consumer` for 120 s (verify deletes them at the end), and Kafka
+Exporter's lag reaches Prometheus at its scrape interval.
 
 ## Identities
 
