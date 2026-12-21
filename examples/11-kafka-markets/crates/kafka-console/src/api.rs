@@ -236,7 +236,7 @@ pub struct TopicSummary {
 pub async fn topics(_: Viewer, State(s): State<Shared>) -> ApiResult<Vec<TopicSummary>> {
     let md = s.kafka.cluster().await?;
     let names: Vec<String> = md.topics.iter().map(|t| t.name.clone()).collect();
-    let sel = s.metric_selector(r#",topic=~"ex11\\..*""#);
+    let sel = s.metric_selector(r#",topic=~"ex11_.*""#);
     let (configs, crs, sizes) = tokio::join!(
         s.kafka.topic_configs(&names),
         s.kafka_topic_crs(),
@@ -245,6 +245,7 @@ pub async fn topics(_: Viewer, State(s): State<Shared>) -> ApiResult<Vec<TopicSu
         )),
     );
     let configs: HashMap<String, Vec<ConfigValue>> = configs?.into_iter().collect();
+    // Keyed by the sanitized label (prom::topic_label).
     let sizes: HashMap<&str, f64> = sizes.iter().map(|x| (x.label("topic"), x.value)).collect();
     let mut out = Vec::new();
     for t in &md.topics {
@@ -265,7 +266,7 @@ pub async fn topics(_: Viewer, State(s): State<Shared>) -> ApiResult<Vec<TopicSu
             retention_ms: get("retention.ms"),
             retention_bytes: get("retention.bytes"),
             min_insync_replicas: get("min.insync.replicas"),
-            size_bytes: sizes.get(t.name.as_str()).copied(),
+            size_bytes: sizes.get(prom::topic_label(&t.name).as_str()).copied(),
             records: marks.iter().map(|(_, lo, hi)| (hi - lo).max(0)).sum(),
             gitops: crs.get(&t.name).map(cr_ref),
         });
@@ -352,7 +353,7 @@ pub async fn partition(
         .ok_or_else(|| ApiError::NotFound(format!("partition {name}/{id}")))?;
     let sel = s.metric_selector(&format!(
         ",topic={},partition={}",
-        prom::quote(&name),
+        prom::quote(&prom::topic_label(&name)),
         prom::quote(&id.to_string())
     ));
     let (sizes, leos) = tokio::join!(
@@ -401,7 +402,10 @@ impl AppState {
             .await?;
         let marks: HashMap<i32, (i64, i64)> =
             marks.into_iter().map(|(p, lo, hi)| (p, (lo, hi))).collect();
-        let sel = self.metric_selector(&format!(",topic={}", prom::quote(topic)));
+        let sel = self.metric_selector(&format!(
+            ",topic={}",
+            prom::quote(&prom::topic_label(topic))
+        ));
         let (sizes, rates) = tokio::join!(
             self.prom
                 .query_or_empty(format!("max by (partition) (kafka_log_log_size{{{sel}}})")),
