@@ -505,6 +505,7 @@ async fn status_loop(shared: Arc<Shared>, reporter: Reporter) {
             pending: Value::Null,
             message: lock(&shared.spec_error).clone(),
             consumer: Some(Box::new(consumer_status(&shared))),
+            crashed_generation: None,
         };
         if let Err(e) = reporter.status(status).await {
             warn!(error = %e, "status write failed");

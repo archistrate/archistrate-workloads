@@ -1,0 +1,21 @@
+[package]
+name = "lab-consumer"
+description = "11-kafka-markets: an instrumented consumer to stop, pause, slow down and crash (group and delivery experiments)"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+ex11-common.workspace = true
+rdkafka.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# process: the supervisor runs the consumer as a child process, so a crash is a real exit 137.
+tokio = { workspace = true, features = ["process"] }
+tracing.workspace = true

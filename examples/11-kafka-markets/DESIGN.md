@@ -298,7 +298,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | lake-sink (`lake-sink`) | `ex-11-kafka-markets-lake-sink` | OAUTHBEARER | Read, Describe: trades, quotes. Write, Describe: both DLQs. Read: control. Write: state | Group prefix `ex11.lake-sink`: Read (the group and its control reader `ex11.lake-sink.reader`; K.4a) |
 | market-auditor (`market-auditor`) | `ex-11-kafka-markets-auditor` | OAUTHBEARER | Read, Describe: trades, quotes, bars, instruments (the day's start, K.4a), prefix `ex11.scratch.` (to audit a run). Read: control. Write: state | Group prefix `ex11.auditor`: Read |
 | Spark jobs (`spark`, from the Spark chart) | `ex-11-kafka-markets-spark` | OAuth-over-PLAIN | Read, Describe: trades, quotes, instruments, prefix `ex11.scratch.`. Write, Describe: bars, both DLQs | Group prefix `ex11.spark` (the source's `groupIdPrefix`): Read |
-| lab-consumer ×8 (`lab-consumer`) | `ex-11-kafka-markets-lab-consumer` | OAUTHBEARER | Read, Describe: prefix `ex11.markets.`, prefix `ex11.scratch.`. Write, Describe: prefix `ex11.scratch.` (consume-transform-produce output). Read: control. Write: state | Group prefix `ex11.lab-consumer`: Read, Describe. TransactionalId prefix `ex11.lab-consumer`: Write, Describe |
+| lab-consumer ×8 (`lab-consumer`) | `ex-11-kafka-markets-lab-consumer` | OAUTHBEARER | Read, Describe: prefix `ex11.markets.`, prefix `ex11.scratch.`. Write, Describe: prefix `ex11.scratch.` (consume-transform-produce output). Read: control. Read, Write: state (an instance reads its own status at start for a crash's marker; K.4b) | Group prefix `ex11.lab-consumer`: Read, Describe. TransactionalId prefix `ex11.lab-consumer`: Write, Describe |
 | ex11-lab Jobs (`ex11-lab`) | `ex-11-kafka-markets-lab` | OAUTHBEARER | Read, Describe: prefix `ex11.`. Create, Write, Delete, Alter, AlterConfigs: prefix `ex11.scratch.` | Group prefix `ex11.lab`: Read, Delete. TransactionalId prefix `ex11.lab`: Write, Describe |
 
 * **Reader groups (found in K.1).** librdkafka's `assign()` needs a consumer-group handle, which looks up the group
@@ -479,6 +479,29 @@ status.
   Audit actions `lab-update`, `lab-preset`, `lab-reset` on target `lab/<component>`. The BFF answers 503 to a change
   until it has read the control topic to its end, so a generation is never computed from a partial view.
 
+**Lab consumers, runs, timeline and brokers (K.4b, found in the build).**
+* **Instance keys share one generation sequence.** The lab consumers' shared spec is key `lab-consumer`, an
+  instance's overrides key `lab-consumer/<n>`; an instance applies the shared spec with its overrides on top, at the
+  maximum of the two keys' generations. The BFF (and `ex11-lab control`) writes the next generation above every key
+  of the component and every `observed_generation`, so any change moves that maximum: a crash at one generation is
+  never confused with the next change.
+* **Runs** are written by the BFF as `market-sim/run/<id>` (kind `run`, `market_sim_run`), only into a topic that
+  exists (the panel creates a scratch topic first, with the normal admin action and its budget); an id that hasn't
+  ended is refused (409), a cancel is a tombstone. Audit actions `lab-run`, `lab-run-cancel`.
+* **The timeline is the evidence.** The BFF keeps the last 20,000 events of `ex11.lab.events.v1` (from
+  `OffsetTail`), and every Lab action also lands there as a `lab-action` event (component `kafka-console`, instance
+  = the user), plus `marker`s an experiment posts for steps that aren't Lab actions (`POST /api/lab/markers`). The
+  analysis of a group (duplicates, gaps, owners, moves) is `ex11-common::evidence`, served by
+  `GET /api/lab/evidence?group=` and used by both the Timeline panel and the experiment scripts, so the panel and the
+  results file can't disagree; `ex11-lab evidence` runs the same code in a Job. It reports `complete: false` when the
+  console's buffer no longer reaches back to the group's join.
+* **API.** `PATCH`/`DELETE /api/lab/{component}/instances/{n}` (n < 8), `POST /api/lab/runs`,
+  `DELETE /api/lab/runs/{id}`, `GET /api/lab/timeline?group=&instance=&component=&kind=&since=&limit=`,
+  `GET /api/lab/evidence?group=&topic=`, `GET /api/lab/brokers` (the Cluster view's brokers and quorum, plus per
+  broker the example's leaders, replicas and ISR memberships, and any under-replicated or offline `ex11` partition),
+  `POST /api/lab/markers`. `GET /api/lab` adds `runs` and, per lab-consumer instance, its `ordinal`, overrides,
+  resolved `desired` spec and expected generation.
+
 ## 6. Control plane (D55)
 
 * `ex11.lab.control.v1` (compacted) holds the **spec**: key = component (`market-sim`, `lake-sink`, `auditor`,
@@ -499,8 +522,9 @@ status.
   group stays alive (`max.poll.interval.ms`).
 * **Instances and one-shot actions.** Keys can name one instance (`lab-consumer/3`) or a run
   (`market-sim/run/<id>`). An action that must happen once (`crash`, `rebalance now`, a run) carries the `generation`
-  it belongs to. The instance records the generation in `ex11.lab.state.v1` before acting, so a restart never repeats
-  it. **Pause is not stop:** a paused consumer keeps its partitions (no rebalance, its lag grows), while a stopped
+  it belongs to. The instance records the generation before acting, so a restart never repeats it. For a lab
+  consumer's crash (K.4b) the record is a file on the pod's emptyDir, published to `ex11.lab.state.v1` by the next
+  worker (§7.5): a write to Kafka first would leave a window for the crash. **Pause is not stop:** a paused consumer keeps its partitions (no rebalance, its lag grows), while a stopped
   one leaves the group and its partitions move. The Lab form spells out the difference, because it's the point of G6.
 * **Spark.** The BFF reconciles: `running: true` → create the `SparkApplication` from a template in its ConfigMap,
   labelled with the example label; `false` → delete it. The BFF re-reads the topic on restart, so state survives
@@ -689,6 +713,41 @@ sink. D53 already named it; K.7 now builds it.
   tier (D51). `KafkaUser` `ex-11-kafka-markets-ch-sink`: Read trades, group `ex11.ch-sink`.
 * **Lab area.** It gets a start/pause panel like lake-sink's.
 
+**Lab consumers (K.4b, found in the build).**
+* **A supervisor, so a crash is a real exit.** The container runs `lab-consumer`, which runs the consumer as a
+  child process (`lab-consumer worker`). A crash is that child's exit 137: no LeaveGroup, no commit, its TCP
+  connections gone. The supervisor starts a new worker a second later, which stays out of the group until the spec
+  changes. Letting the kubelet restart the container instead would have made G6's timing depend on CrashLoopBackOff
+  (10 s, 20 s, 40 s… within 10 minutes), so a sweep's third crash couldn't have returned within the session timeout.
+  SIGTERM reaches the supervisor, which closes the worker's stdin: the worker commits and leaves.
+* **The crash's evidence goes to a file first.** Writing the last processed ranges and the crash marker to Kafka
+  before exiting took ~100 ms, and librdkafka's auto-commit timer fired inside that window once: the crash showed
+  no duplicates because everything processed had just been committed. Now the crash writes them to
+  `/tmp/ex11-<instance>-crash.json` and exits at once; the next worker publishes them with their original times
+  and reports `crashed_generation` in its status. A commit callback the dead worker never served is simply missing
+  from the timeline, so the results file derives the work lost to the crash from the duplicates (duplicates ÷ rate),
+  not from the last `committed` event.
+* **Batches, revokes and ranges.** A batch is about a second of processing (`1000 / processing_delay_ms` records, at
+  most 500), so spec changes apply within a second. A revoke served while a batch is being polled drops that batch's
+  records of the revoked partitions (the new owner reads them from the committed offset), and `commit: auto` commits
+  what it stored before the partitions move. A `processed` range is what one consumer session read in order: a jump
+  inside it (a transaction marker, a deleted record) is not a gap; gaps are holes between ranges.
+* **KIP-848 static members can't come back early.** With the consumer protocol, a static member that crashed and
+  returns before its old member's session expired is refused with the fatal `UNRELEASED_INSTANCE_ID`; the classic
+  protocol hands its partitions straight back. The worker closes a fatally failed consumer and joins again every 5
+  s: it gets its partitions back (unmoved) once the broker's `group.consumer.session.timeout.ms` (45 s) expired.
+  That's G6's `--variant static --protocol consumer`.
+* **A crashed transaction stalls `read_committed` readers.** With `commit: transactional`, a crash leaves the
+  transaction open, so the output's last stable offset stays at its first record until the broker aborts it
+  (`transaction.timeout.ms`, librdkafka's 60 s): a `read_committed` reader of `<topic>.out` saw 2,500 of 20,000
+  records for a minute, then exactly 20,000 (`read_uncommitted`: 20,500, the aborted batch included). The crashed
+  instance stays out of the group, so it doesn't fence its own transactional id until it is started again.
+* **A crash during a cooperative rebalance stalls the second round.** `crash_after` hit right after `-0` revoked
+  partitions for a joining `-1`: the follow-up round waited for the dead member's session timeout before `-1` got
+  anything.
+* **Memory.** Idle (a control reader and a status producer) a worker used 29 MB RSS in a debug build, 34 MB in a
+  group; the limit is 96 Mi (request 32 Mi) until the verify session measures the release build on the Mac.
+
 ## 8. Kind budget
 
 **Measured on the Mac (2026-12-20, read-only):**
@@ -747,7 +806,7 @@ sink. D53 already named it; K.7 now builds it.
 | oauth2-proxy | 1 | 10m | 32 Mi | K.2+ |
 | lake-sink | 1 (2 in experiments) | 100m | 256 Mi | K.4+ |
 | market-auditor | 1 | 50m | 128 Mi | K.4+ |
-| lab-consumer | 8 (stopped until used; ~16 Mi each idle) | 10m each | 32 Mi each | K.4+ |
+| lab-consumer | 8 (stopped until used; ~16 Mi each idle, §7.5 for the measured) | 10m each | 32 Mi each (limit 96 Mi) | K.4+ |
 | ch-sink | 1 | 50m | 64 Mi | K.7 |
 | Spark streaming (driver + 1 executor, `1g` each) | on demand | 2 | ≈ 2.8 Gi | K.5+, started from the console |
 | Spark batch | on demand | 2 | ≈ 2.8 Gi | runs and exits; not concurrently with streaming unless `spark.max_concurrent` is raised |
@@ -854,7 +913,8 @@ examples/11-kafka-markets/
   through the BFF API; the admin is `kafka-admin`; `nobody` → 403 at oauth2-proxy; the BFF itself refuses a missing,
   malformed or foreign-client token (401).
 * **K.2b:** messages by offset, timestamp and key; the live tail; lag per partition for a running group.
-* **K.3–K.5:** the "done when" checks of each step, run against the API and the auditor's `/report`.
+* **K.3–K.5:** the "done when" checks of each step, run against the API and the auditor's `/report`. K.4b runs
+  `experiments/G6.sh` short (20,000 events) as a stop and as a static member's crash.
 
 **teardown.sh order.** Each step is idempotent. The BFF's identity is deleted last but one, because it is needed to
 clean up and to prove the cleanup.
@@ -973,6 +1033,12 @@ equivalent, and LAB.md points that out.
 * **The results file** is `experiments/results/<id>/<UTC>.md`, with sections Prediction, Parameters, Steps,
   Observations (tables, plus CSV for charts), **Explanation** (blank, yours, with prompts) and Production takeaway.
   LAB.md quotes the runs worth keeping.
+* **Found in the build (K.4b).** The scripts drive the lab through the console's API as the admin throwaway user,
+  so a script's steps are the Lab's own actions (audited, marked on the timeline) and a run by hand in the Lab area
+  is the same experiment. They don't recompute the analysis: the BFF serves it (§5.1), and the scripts add the lag
+  samples (the console's group view every 2 s), a sparkline per partition, and a `.json` summary that `verify.sh`
+  asserts on. Times from the timeline are the cluster's and the script's steps the workstation's, each counted from
+  the consumers' start, because kind's VM clock drifts (K.4a).
 
 **Worked example: G6, stop one of two consumers** (the owner's scenario; built in K.4, so the levers are proven
 before K.6):

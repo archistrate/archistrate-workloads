@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
-use ex11_common::control::{ControlKind, ControlRecord, GENERATION_HEADER, header_generation};
+use ex11_common::control::{
+    ControlKind, ControlRecord, GENERATION_HEADER, header_generation, keys,
+};
 use ex11_common::kafka::{Acks, KafkaEnv, ProducerSettings};
 use ex11_common::murmur2::partition_for_key;
 use ex11_common::{schemas, topics};
@@ -127,6 +129,17 @@ enum Cmd {
         #[arg(long, default_value = "ex11.")]
         prefix: String,
     },
+    /// Analyse the lab consumers' timeline of GROUP on TOPIC (DESIGN §7.5): per
+    /// partition the duplicates, gaps and moves, as JSON. Fails when it finds a gap.
+    Evidence {
+        #[arg(long)]
+        group: String,
+        #[arg(long)]
+        topic: String,
+        /// Only events at or after this time (RFC 3339); default: the whole timeline.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Delete the consumer groups and topics with these prefixes.
     Cleanup {
         #[arg(long, default_value = "ex11.")]
@@ -225,6 +238,11 @@ async fn run(cmd: Cmd) -> Result<bool> {
         } => consume(&env, &group, &topic, &protocol, seconds, rate),
         Cmd::List { prefix } => list(&env, &prefix, true).map(|_| true),
         Cmd::Cleanup { groups, topics } => cleanup(&env, &groups, &topics).await,
+        Cmd::Evidence {
+            group,
+            topic,
+            since,
+        } => evidence(&env, &group, &topic, since.as_deref()),
     }
 }
 
@@ -517,8 +535,55 @@ fn validate(env: &KafkaEnv, topic: &str, schema: &str, sample: i64) -> Result<bo
     Ok(!records.is_empty() && bad.is_empty())
 }
 
-/// The current generation of a control key (reads the compacted topic to its end).
-fn current_generation(env: &KafkaEnv, key: &str) -> Result<Option<u64>> {
+fn evidence(env: &KafkaEnv, group: &str, topic: &str, since: Option<&str>) -> Result<bool> {
+    let (c, _) = consumer(env)?;
+    let start = match since {
+        Some(t) => {
+            let ms = chrono::DateTime::parse_from_rfc3339(t)
+                .context("--since is not RFC 3339")?
+                .timestamp_millis();
+            let mut q = TopicPartitionList::new();
+            q.add_partition_offset(topics::EVENTS, 0, Offset::Offset(ms))?;
+            let found = c.offsets_for_times(q, TIMEOUT)?;
+            found.elements()[0].offset()
+        }
+        None => Offset::Beginning,
+    };
+    let (_, high) = c.fetch_watermarks(topics::EVENTS, 0, TIMEOUT)?;
+    let mut tpl = TopicPartitionList::new();
+    tpl.add_partition_offset(topics::EVENTS, 0, start)?;
+    c.assign(&tpl)?;
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let mut done = matches!(start, Offset::End);
+    while !done && Instant::now() < deadline {
+        match c.poll(Duration::from_millis(500)) {
+            Some(Ok(m)) => {
+                if let Some(e) = m
+                    .payload()
+                    .and_then(|p| serde_json::from_slice::<ex11_common::events::LabEvent>(p).ok())
+                {
+                    events.push(e);
+                }
+                done = m.offset() + 1 >= high;
+            }
+            Some(Err(e)) => eprintln!("reading {}: {e} (continuing)", topics::EVENTS),
+            None => done = high == 0,
+        }
+    }
+    let n = partition_count(c.client(), topic)?;
+    let marks = watermarks(&c, topic, n)?
+        .into_iter()
+        .enumerate()
+        .map(|(p, m)| (p as i32, m))
+        .collect();
+    let e = ex11_common::evidence::analyse(&events, group, topic, &marks);
+    println!("{}", serde_json::to_string_pretty(&e)?);
+    Ok(e.gaps == 0)
+}
+
+/// The current generation of the control keys `same` accepts (reads the compacted topic to its end).
+fn current_generation(env: &KafkaEnv, same: impl Fn(&str) -> bool) -> Result<Option<u64>> {
     let (c, _) = consumer(env)?;
     let (low, high) = c.fetch_watermarks(topics::CONTROL, 0, TIMEOUT)?;
     if high <= low {
@@ -538,13 +603,17 @@ fn current_generation(env: &KafkaEnv, key: &str) -> Result<Option<u64>> {
                     continue;
                 }
             };
-            if m.key() == Some(key.as_bytes()) {
-                generation = match m.payload() {
+            if m.key()
+                .and_then(|k| std::str::from_utf8(k).ok())
+                .is_some_and(&same)
+            {
+                let g = match m.payload() {
                     Some(p) => serde_json::from_slice::<ControlRecord>(p)
                         .ok()
                         .map(|r| r.generation),
                     None => header_generation(m.headers()),
                 };
+                generation = generation.max(g);
             }
             if m.offset() + 1 >= high {
                 return Ok(generation);
@@ -568,7 +637,16 @@ async fn control(
     } else {
         ControlKind::Spec
     };
-    let generation = current_generation(env, &key)?.map_or(0, |g| g + 1);
+    // A run counts on its own key; a spec on every spec key of the component (its
+    // own and the instances' `<component>/<n>`), whose maximum is the instances' generation.
+    let generation = if kind == ControlKind::Run {
+        current_generation(env, |k| k == key)?
+    } else {
+        current_generation(env, |k| {
+            k == component || keys::instance_ordinal(component, k).is_some()
+        })?
+    }
+    .map_or(0, |g| g + 1);
     let payload = if delete {
         None
     } else {

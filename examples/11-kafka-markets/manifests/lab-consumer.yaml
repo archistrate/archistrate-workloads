@@ -1,0 +1,103 @@
+# lab-consumer ×8 (DESIGN §7.5): the consumer you stop, pause, slow down and
+# crash in the group and delivery experiments. Every instance starts stopped (in
+# no group); the Lab area or an experiment script starts the ones it needs
+# (keys lab-consumer and lab-consumer/<ordinal> on ex11.lab.control.v1), so the
+# replicas never change and Argo CD's selfHeal has nothing to fight. The pod
+# name is the instance: its state key, client.id and, with static membership,
+# group.instance.id. A crash is the worker process's exit 137 inside the pod
+# (the supervisor starts a new worker after 1 s, which stays out of the group
+# until the next change); its last evidence waits in /tmp (emptyDir) until then.
+# Kafka: OAUTHBEARER as client ex-11-kafka-markets-lab-consumer (Secret
+# kafka-client-lab-consumer, created by deploy.sh).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lab-consumer
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lab-consumer
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: lab-consumer
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: lab-consumer
+spec:
+  serviceName: lab-consumer
+  replicas: 8
+  # All eight start (and stop) together: they are independent until the Lab starts them.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lab-consumer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lab-consumer
+        app.kubernetes.io/part-of: ex-11-kafka-markets
+        ex11.lab/metrics: "true"
+    spec:
+      serviceAccountName: lab-consumer
+      automountServiceAccountToken: false
+      # SIGTERM: commit what was processed and leave the group (≤ 25 s).
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: lab-consumer
+          image: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
+          command: ["/usr/local/bin/lab-consumer"]
+          env:
+            - name: EX11_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: EX11_LOG_FORMAT, value: json}
+            - {name: EX11_HTTP_ADDR, value: "0.0.0.0:8080"}
+            - {name: EX11_KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9096"}
+            - {name: EX11_KAFKA_CA, value: /etc/ex11/kafka-ca/ca.crt}
+            - name: EX11_OIDC_TOKEN_ENDPOINT
+              value: https://iam.kind.archistrate.dev/realms/platform/protocol/openid-connect/token
+            - {name: EX11_HTTPS_EXTRA_CA, value: /etc/archistrate/gateway-ca/ca.crt}
+            - name: EX11_OIDC_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: kafka-client-lab-consumer, key: client-id}}
+            - name: EX11_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: kafka-client-lab-consumer, key: client-secret}}
+          ports:
+            - {name: http, containerPort: 8080}
+          # A worker restarting after a crash is unready for a second or two: three misses first.
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
+          # DESIGN §8: ~16 Mi idle; the limit leaves room for a group consumer and a
+          # transactional producer next to the control reader and the reporter.
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 96Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka-ca, mountPath: /etc/ex11/kafka-ca, readOnly: true}
+            - {name: gateway-ca, mountPath: /etc/archistrate/gateway-ca, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: kafka-ca, secret: {secretName: kafka-cluster-ca}}
+        - {name: gateway-ca, configMap: {name: kind-gateway-ca, optional: true}}

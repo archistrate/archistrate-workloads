@@ -13,6 +13,7 @@ resources:
   - market-sim.yaml
   - lake-sink.yaml
   - market-auditor.yaml
+  - lab-consumer.yaml
   - pod-monitors.yaml
   - kafka-console.yaml
   - oauth2-proxy.yaml

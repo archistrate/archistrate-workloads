@@ -7,6 +7,7 @@
 pub mod cloudevents;
 pub mod control;
 pub mod events;
+pub mod evidence;
 pub mod groups;
 pub mod kafka;
 pub mod lake;

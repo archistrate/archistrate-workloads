@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/11-kafka-markets/schemas/control.v1.json",
   "title": "ex11 lab control v1",
-  "description": "Desired state of a lab component (compacted topic ex11.lab.control.v1). Key <component> holds its spec (kind spec), key <component>/run/<run-id> a bounded run (kind run). A missing spec field means the Git default. Written by the console's Lab area (K.3) and deploy.sh.",
+  "description": "Desired state of a lab component (compacted topic ex11.lab.control.v1). Key <component> holds its spec (kind spec), key <component>/<ordinal> one instance's overrides of it (kind spec; the lab consumers, K.4b), key <component>/run/<run-id> a bounded run (kind run). A missing spec field means the Git default. Written by the console's Lab area (K.3) and deploy.sh.",
   "type": "object",
   "required": ["component", "kind", "generation", "updated_at", "updated_by", "spec"],
   "properties": {
@@ -29,6 +29,10 @@
     {
       "if": {"required": ["component"], "properties": {"component": {"const": "auditor"}}},
       "then": {"properties": {"kind": {"const": "spec"}, "spec": {"$ref": "#/$defs/auditor_spec"}}}
+    },
+    {
+      "if": {"required": ["component"], "properties": {"component": {"const": "lab-consumer"}}},
+      "then": {"properties": {"kind": {"const": "spec"}, "spec": {"$ref": "#/$defs/lab_consumer_spec"}}}
     }
   ],
   "$defs": {
@@ -125,6 +129,35 @@
                            "description": "classic, or KIP-848's consumer protocol (the broker assigns; the assignor below is ignored)."},
         "assignor": {"enum": ["cooperative-sticky", "range", "roundrobin"], "title": "Assignor",
                      "description": "partition.assignment.strategy of the classic protocol."}
+      }
+    },
+    "lab_consumer_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Key lab-consumer: the settings every instance shares; key lab-consumer/<n>: instance n's overrides (DESIGN 7.5).",
+      "properties": {
+        "state": {"enum": ["stopped", "running", "paused", "crashed"], "title": "State",
+                  "description": "stopped = not in any group (close(): the member leaves, its partitions move at once); running; paused = pause() its partitions: it stays in the group (no rebalance) and its lag grows; crashed = exit 137 without leaving or committing: its partitions move after session.timeout.ms (or never, if a static member returns in time), and it stays out until the next change."},
+        "topic": {"type": "string", "pattern": "^ex11\\.(markets|scratch)\\.[a-z0-9][a-z0-9._-]*$", "title": "Topic"},
+        "group": {"type": "string", "pattern": "^ex11\\.lab-consumer\\.[a-z0-9][a-z0-9._-]*$", "title": "Group",
+                  "description": "ex11.lab-consumer.<name> (the lab consumers' ACL prefix; not .reader)."},
+        "processing_delay_ms": {"type": "integer", "minimum": 0, "maximum": 600000, "title": "Processing delay (ms)",
+                                "description": "A sleep per record: a slow consumer. A batch that takes longer than max_poll_interval_ms gets the member kicked out."},
+        "commit": {"enum": ["auto", "before", "after", "transactional"], "title": "Commit",
+                   "description": "auto = auto-commit every auto_commit_ms of the offsets stored after processing; before = commit each batch before processing it (at-most-once); after = after processing it (at-least-once); transactional = consume-transform-produce into <topic>.out (a scratch topic) with the offsets in the transaction."},
+        "auto_commit_ms": {"type": "integer", "minimum": 100, "maximum": 60000, "title": "Auto-commit interval (ms)"},
+        "group_protocol": {"enum": ["classic", "consumer"], "title": "Group protocol",
+                           "description": "classic, or KIP-848's consumer protocol (the broker assigns; assignor and session timeout are the broker's)."},
+        "assignor": {"enum": ["cooperative-sticky", "range", "roundrobin"], "title": "Assignor",
+                     "description": "partition.assignment.strategy of the classic protocol. range and roundrobin are eager: every member revokes everything first."},
+        "static_membership": {"type": "boolean", "title": "Static membership",
+                              "description": "group.instance.id = the pod name: a member that returns within the session timeout gets its partitions back without a rebalance."},
+        "session_timeout_ms": {"type": "integer", "minimum": 6000, "maximum": 300000, "title": "session.timeout.ms",
+                               "description": "Classic protocol only (the consumer protocol's is the broker's group.consumer.session.timeout.ms)."},
+        "max_poll_interval_ms": {"type": "integer", "minimum": 6000, "maximum": 3600000, "title": "max.poll.interval.ms",
+                                 "description": "At least session_timeout_ms with the classic protocol (librdkafka)."},
+        "crash_after": {"type": "integer", "minimum": 1, "maximum": 10000000, "title": "Crash after (records)",
+                        "description": "Crash (exit 137) after this many records since joining: mid-batch. Once per change."}
       }
     },
     "auditor_spec": {

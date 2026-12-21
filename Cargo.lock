@@ -1708,6 +1708,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lab-consumer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "ex11-common",
+ "rdkafka",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "lake-sink"
 version = "0.1.0"
 dependencies = [

@@ -1,7 +1,7 @@
 //! The control plane for consumers (DESIGN §6), shared by lake-sink and
-//! market-auditor (K.4) and later the lab consumers: watch one component's spec
-//! on the compacted `ex11.lab.control.v1`, and report status to
-//! `ex11.lab.state.v1` and the timeline `ex11.lab.events.v1`.
+//! market-auditor (K.4a) and the lab consumers (K.4b): watch a component's spec
+//! (and an instance's overrides) on the compacted `ex11.lab.control.v1`, and
+//! report status to `ex11.lab.state.v1` and the timeline `ex11.lab.events.v1`.
 //!
 //! The spec is read from the beginning by `assign` (no group) up to the end the
 //! topic had at start, then tailed. A tombstone is the Git defaults at the
@@ -106,6 +106,31 @@ pub async fn watch_spec<S>(
 where
     S: DeserializeOwned + Default + Clone + Send + Sync + std::fmt::Debug + 'static,
 {
+    let mut keys_rx = watch_keys::<S>(env, component, vec![keys::spec(component)]).await?;
+    let first = keys_rx.borrow_and_update()[0].clone();
+    let (tx, rx) = watch::channel(Arc::new(first));
+    tokio::spawn(async move {
+        while keys_rx.changed().await.is_ok() {
+            let v = keys_rx.borrow_and_update()[0].clone();
+            if tx.send(Arc::new(v)).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(rx)
+}
+
+/// Read several keys of `component` (e.g. the shared `lab-consumer` and one
+/// instance's `lab-consumer/3`) to the end of the control topic, then keep
+/// tailing them. The views are in the order of `keys`.
+pub async fn watch_keys<S>(
+    env: &KafkaEnv,
+    component: &'static str,
+    keys: Vec<String>,
+) -> Result<watch::Receiver<Arc<Vec<SpecView<S>>>>>
+where
+    S: DeserializeOwned + Default + Clone + Send + Sync + std::fmt::Debug + 'static,
+{
     let high = tokio::task::block_in_place(|| high_watermark(env, topics::CONTROL))?;
     let consumer: StreamConsumer = env
         .consumer(None, true)?
@@ -118,8 +143,7 @@ where
         .assign(&tpl)
         .context("assigning the control topic")?;
     let validator = schemas::validator("control.v1")?;
-    let mut view = SpecView::<S>::default();
-    let key = keys::spec(component);
+    let mut views = vec![SpecView::<S>::default(); keys.len()];
     if high > 0 {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         loop {
@@ -133,28 +157,24 @@ where
                     continue;
                 }
             };
-            if m.key() == Some(key.as_bytes()) {
-                let g = header_generation(m.headers());
-                apply(&mut view, component, m.payload(), g, &validator);
-            }
+            apply_key(&mut views, &keys, component, &m, &validator);
             if m.offset() + 1 >= high {
                 break;
             }
         }
     }
-    info!(records = high, generation = view.generation, spec = ?view.spec, "control topic loaded");
-    let (tx, rx) = watch::channel(Arc::new(view.clone()));
+    info!(records = high, ?keys, generations = ?views.iter().map(|v| v.generation).collect::<Vec<_>>(), "control topic loaded");
+    let (tx, rx) = watch::channel(Arc::new(views.clone()));
     tokio::spawn(async move {
         loop {
             match consumer.recv().await {
-                Ok(m) if m.key() == Some(key.as_bytes()) => {
-                    let g = header_generation(m.headers());
-                    apply(&mut view, component, m.payload(), g, &validator);
-                    if tx.send(Arc::new(view.clone())).is_err() {
+                Ok(m) => {
+                    if apply_key(&mut views, &keys, component, &m, &validator)
+                        && tx.send(Arc::new(views.clone())).is_err()
+                    {
                         return;
                     }
                 }
-                Ok(_) => {}
                 Err(e) => {
                     warn!(error = %e, "control topic read error");
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -163,6 +183,62 @@ where
         }
     });
     Ok(rx)
+}
+
+/// Apply a control record to the view of its key, if it is one of `keys`.
+fn apply_key<S: DeserializeOwned + Default>(
+    views: &mut [SpecView<S>],
+    keys: &[String],
+    component: &str,
+    m: &rdkafka::message::BorrowedMessage<'_>,
+    validator: &schemas::Validator,
+) -> bool {
+    let Some(i) = keys.iter().position(|k| m.key() == Some(k.as_bytes())) else {
+        return false;
+    };
+    let g = header_generation(m.headers());
+    apply(&mut views[i], component, m.payload(), g, validator);
+    true
+}
+
+/// The last record of `key` on the compacted state topic (`None`: none, or a
+/// tombstone). An instance reads its own status at start to find one-shot
+/// actions it already did (DESIGN §6). Needs Read on `ex11.lab.state.v1`.
+pub async fn read_state(env: &KafkaEnv, key: &str) -> Result<Option<StateRecord>> {
+    let high = tokio::task::block_in_place(|| high_watermark(env, topics::STATE))?;
+    if high == 0 {
+        return Ok(None);
+    }
+    let consumer: StreamConsumer = env
+        .consumer(None, true)?
+        .set("queued.max.messages.kbytes", "1024")
+        .create()
+        .context("state reader")?;
+    let mut tpl = TopicPartitionList::new();
+    tpl.add_partition_offset(topics::STATE, 0, Offset::Beginning)?;
+    consumer.assign(&tpl).context("assigning the state topic")?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let mut last: Option<StateRecord> = None;
+    loop {
+        let m = match tokio::time::timeout_at(deadline, consumer.recv())
+            .await
+            .context("timed out reading the state topic")?
+        {
+            Ok(m) => m,
+            Err(e) => {
+                warn!(error = %e, "state topic read error");
+                continue;
+            }
+        };
+        if m.key() == Some(key.as_bytes()) {
+            last = m
+                .payload()
+                .and_then(|p| serde_json::from_slice::<StateRecord>(p).ok());
+        }
+        if m.offset() + 1 >= high {
+            return Ok(last);
+        }
+    }
 }
 
 /// Writes one instance's status and timeline events.
@@ -220,11 +296,16 @@ impl Reporter {
 
     /// Log and write a timeline event; a failed write is only logged.
     pub async fn event(&self, kind: &str, details: serde_json::Value) {
+        self.event_at(kind, crate::now(), details).await;
+    }
+
+    /// [`Reporter::event`] at a given time (evidence written after the fact, e.g. after a crash).
+    pub async fn event_at(&self, kind: &str, at: String, details: serde_json::Value) {
         info!(kind, %details, "timeline");
         let e = LabEvent {
             component: self.component.into(),
             instance: self.instance.clone(),
-            at: crate::now(),
+            at,
             kind: kind.into(),
             sim_time: None,
             details,

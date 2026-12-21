@@ -244,6 +244,7 @@ async fn report(shared: &Shared, reporter: &Reporter, phase: Phase, rates: Rates
             pending: serde_json::Value::Null,
             message,
             consumer: Some(Box::new(consumer_status(shared))),
+            crashed_generation: None,
         })
         .await
 }

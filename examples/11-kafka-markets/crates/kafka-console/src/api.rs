@@ -183,6 +183,11 @@ pub struct ClusterView {
 }
 
 pub async fn cluster(_: Viewer, State(s): State<Shared>) -> ApiResult<ClusterView> {
+    Ok(Json(cluster_view(&s).await?))
+}
+
+/// The cluster as the Cluster page shows it (the Lab's broker panel too, K.4b).
+pub async fn cluster_view(s: &AppState) -> Result<ClusterView, ApiError> {
     let md = s.kafka.cluster().await?;
     let sel = s.metric_selector("");
     let (leaders, partitions, urp) = tokio::join!(
@@ -251,7 +256,7 @@ pub async fn cluster(_: Viewer, State(s): State<Shared>) -> ApiResult<ClusterVie
             })
         })
         .collect();
-    Ok(Json(ClusterView {
+    Ok(ClusterView {
         cluster_id: md.cluster_id,
         controller_id: md.controller_id,
         active_controller,
@@ -261,7 +266,7 @@ pub async fn cluster(_: Viewer, State(s): State<Shared>) -> ApiResult<ClusterVie
         quorum,
         metrics: s.prom.enabled(),
         topics: md.topics.len(),
-    }))
+    })
 }
 
 pub async fn broker(_: Viewer, State(s): State<Shared>, Path(id): Path<i32>) -> ApiResult<Value> {

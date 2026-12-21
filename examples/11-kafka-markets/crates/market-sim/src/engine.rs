@@ -213,6 +213,7 @@ impl Engine {
                 },
                 message: self.control_error.clone(),
                 consumer: None,
+                crashed_generation: None,
             }),
         };
         output::json_record(

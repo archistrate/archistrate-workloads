@@ -4,7 +4,7 @@
 // from control.v1.json, the schema the BFF and the components enforce; the BFF
 // checks every change again, refuses viewers and audits each attempt.
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { AuditReport, ConsumerStatus, LabChange, LabComponent, LabInstance, LabView, SchemaView } from "./api.ts";
 import { send } from "./api.ts";
 import { AUDIT_TOPIC, Confirm, Outcome, useAction, useIsAdmin } from "./admin.tsx";
@@ -12,8 +12,9 @@ import { Badge, Status } from "./components.tsx";
 import { num } from "./format.ts";
 import { useApi } from "./hooks.ts";
 import { href } from "./router.ts";
+import { Brokers, LabConsumers, Runs, TimelinePanel } from "./labpanels.tsx";
 
-interface JsonSchema {
+export interface JsonSchema {
   type?: string;
   enum?: unknown[];
   minimum?: number;
@@ -26,10 +27,10 @@ interface JsonSchema {
   $defs?: Record<string, JsonSchema>;
 }
 
-type Spec = Record<string, unknown>;
+export type Spec = Record<string, unknown>;
 
 // One level of `#/$defs/<name>` references, merged with the referring schema.
-function deref(root: JsonSchema, s: JsonSchema): JsonSchema {
+export function deref(root: JsonSchema, s: JsonSchema): JsonSchema {
   const name = s.$ref?.replace(/^#\/\$defs\//, "");
   if (!name || !root.$defs?.[name]) return s;
   const { $ref: _ignored, ...rest } = s;
@@ -37,7 +38,7 @@ function deref(root: JsonSchema, s: JsonSchema): JsonSchema {
 }
 
 // JSON with sorted keys: equality of resolved values.
-function canonical(v: unknown): string {
+export function canonical(v: unknown): string {
   if (v === null || typeof v !== "object") return JSON.stringify(v ?? null);
   if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
   const o = v as Record<string, unknown>;
@@ -65,7 +66,7 @@ function disrupts(c: LabComponent, patch: Spec | null): string[] {
 }
 
 // Form values are kept as typed (numbers as strings) and coerced on submit.
-function coerce(s: JsonSchema, raw: unknown): unknown {
+export function coerce(s: JsonSchema, raw: unknown): unknown {
   if (raw === null || raw === undefined) return raw;
   if (s.type === "number" || s.type === "integer") return raw === "" ? undefined : Number(raw);
   if (s.type === "object" && s.properties && typeof raw === "object") {
@@ -79,7 +80,7 @@ function coerce(s: JsonSchema, raw: unknown): unknown {
   return raw;
 }
 
-function problem(s: JsonSchema, v: unknown): string | null {
+export function problem(s: JsonSchema, v: unknown): string | null {
   if (v === undefined) return "required";
   if (s.enum) return s.enum.some((e) => canonical(e) === canonical(v)) ? null : `one of ${s.enum.join(", ")}`;
   if (s.type === "number" || s.type === "integer") {
@@ -101,7 +102,7 @@ function problem(s: JsonSchema, v: unknown): string | null {
   return null;
 }
 
-function show(v: unknown): string {
+export function show(v: unknown): string {
   if (v === undefined || v === null) return "–";
   if (typeof v === "object") {
     return Object.entries(v as Spec)
@@ -111,7 +112,7 @@ function show(v: unknown): string {
   return String(v);
 }
 
-function Input({
+export function Input({
   schema,
   value,
   disabled,
@@ -177,7 +178,7 @@ function Input({
 }
 
 // A button that asks for a typed confirmation first when the change disrupts the data.
-function GuardedButton({
+export function GuardedButton({
   label,
   component,
   fields,
@@ -228,13 +229,19 @@ function GuardedButton({
   );
 }
 
-function phaseBadge(phase: string): ReactNode {
+export function phaseBadge(phase: string): ReactNode {
   const kind =
-    phase === "running" ? "ok" : phase === "night" || phase === "starting" ? "info" : phase === "stopped" || phase === "paused" ? "warn" : "bad";
+    phase === "running" || phase === "done"
+      ? "ok"
+      : phase === "night" || phase === "starting"
+        ? "info"
+        : phase === "stopped" || phase === "paused" || phase === "cancelled"
+          ? "warn"
+          : "bad";
   return <Badge kind={kind}>{phase}</Badge>;
 }
 
-function heartbeat(i: LabInstance): ReactNode {
+export function heartbeat(i: LabInstance): ReactNode {
   if (i.age_s === null) return "–";
   const stale = i.age_s > 30;
   return <span className={stale ? "error" : ""}>{num(i.age_s, 0)} s ago</span>;
@@ -245,7 +252,7 @@ function pendingOf(c: LabComponent, i: LabInstance): ReactNode[] {
   if (!i.in_sync) {
     out.push(
       <Badge key="gen" kind="warn">
-        pending: generation {c.generation} (observed {i.observed_generation})
+        pending: generation {i.generation ?? c.generation} (observed {i.observed_generation})
       </Badge>,
     );
   }
@@ -293,7 +300,7 @@ function StatusStrip({ components }: { components: LabComponent[] }) {
                   <td>{phaseBadge(i.phase)}</td>
                   <td>{num(i.rates?.events_per_s, 1)}</td>
                   <td>{i.consumer ? num(i.consumer.lag) : "–"}</td>
-                  <td>{c.generation ?? "– (Git defaults)"}</td>
+                  <td>{i.generation ?? c.generation ?? "– (Git defaults)"}</td>
                   <td>{i.observed_generation}</td>
                   <td>{pendingOf(c, i).length > 0 ? pendingOf(c, i) : <Badge kind="ok">in sync</Badge>}</td>
                   <td>{heartbeat(i)}</td>
@@ -305,14 +312,26 @@ function StatusStrip({ components }: { components: LabComponent[] }) {
   );
 }
 
-function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema; onDone: () => void }) {
+function ComponentPanel({
+  c,
+  root,
+  onDone,
+  extra,
+}: {
+  c: LabComponent;
+  root: JsonSchema;
+  onDone: () => void;
+  extra?: ReactNode;
+}) {
   const admin = useIsAdmin();
   const a = useAction();
   const [draft, setDraft] = useState<Spec>({});
   const schema = deref(root, root.$defs?.[c.schema.def] ?? {});
   const props = Object.entries(schema.properties ?? {}).map(([k, s]) => [k, deref(root, s)] as const);
   const spec = c.control?.spec ?? {};
-  const inst = c.instances[0];
+  // Components with instance keys show each instance below, not one status.
+  const perInstance = c.instance_count > 0;
+  const inst = perInstance ? undefined : c.instances[0];
   const running = (c.desired?.running ?? c.defaults.running) === true;
 
   const patch: Spec = {};
@@ -346,7 +365,7 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
       <h2>
         {c.title}{" "}
         {inst && phaseBadge(inst.phase)}{" "}
-        {admin && (
+        {admin && !perInstance && (
           <GuardedButton
             label={c.role === "consumer" ? (running ? "Pause" : "Resume") : running ? "Stop production" : "Start production"}
             component={c.name}
@@ -356,10 +375,14 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
           />
         )}
       </h2>
+      {extra}
+      {perInstance && <h3>Shared settings (key {c.name}; each instance's overrides win)</h3>}
       <p className="muted small">
         Spec: {c.control === null ? "no record (Git defaults)" : c.control.reset ? `reset to the Git defaults (tombstone, generation ${c.control.generation})` : `generation ${c.control.generation} by ${c.control.updated_by ?? "?"} at ${c.control.updated_at ?? "?"}`}
         {c.control && <> · offset {c.control.offset}</>}. Status:{" "}
-        {inst ? (
+        {perInstance ? (
+          "per instance, above"
+        ) : inst ? (
           <>
             {inst.instance}, observed generation {inst.observed_generation}, heartbeat {heartbeat(inst)}
             {inst.position && <>, simulated {inst.position.sim_date} {inst.position.sim_time?.slice(11, 19) ?? ""}</>}
@@ -394,7 +417,7 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
           <tr>
             <th>Field</th>
             <th>Spec (desired)</th>
-            <th>Status (applied)</th>
+            <th>{perInstance ? "Instances applying it" : "Status (applied)"}</th>
             <th>Git default</th>
             <th>Applies</th>
           </tr>
@@ -403,8 +426,11 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
           {props.map(([k, s]) => {
             const overridden = k in draft ? draft[k] !== null : k in spec;
             const value = k in draft ? (draft[k] === null ? c.defaults[k] : draft[k]) : (spec[k] ?? c.defaults[k]);
-            const applied = inst?.effective[k];
+            const applied = perInstance ? undefined : inst?.effective[k];
             const differs = inst !== undefined && canonical(applied) !== canonical(c.desired?.[k]);
+            const applying = perInstance
+              ? c.instances.filter((i) => i.overrides?.reset !== false || !(k in (i.overrides?.spec ?? {}))).length
+              : 0;
             return (
               <tr key={k} className={k in draft ? "edited" : ""}>
                 <td title={s.description}>
@@ -427,7 +453,7 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
                   {problems[k] && <span className="error small"> {problems[k]}</span>}
                 </td>
                 <td className={differs ? "mono pending" : "mono"}>
-                  {show(applied)}
+                  {perInstance ? `${applying} of ${c.instances.length}` : show(applied)}
                   {inst?.pending?.[k] !== undefined && <span className="small"> → {show(inst.pending[k])} ({c.applies[k] ?? "later"})</span>}
                 </td>
                 <td className="mono muted">{show(c.defaults[k])}</td>
@@ -489,11 +515,11 @@ function ComponentPanel({ c, root, onDone }: { c: LabComponent; root: JsonSchema
 }
 
 // RFC 3339 with microseconds, the payloads' one time format.
-function microTime(): string {
+export function microTime(): string {
   return new Date().toISOString().replace(/Z$/, "000Z");
 }
 
-function ConsumerDetails({ cs }: { cs: ConsumerStatus }) {
+export function ConsumerDetails({ cs }: { cs: ConsumerStatus }) {
   const t = cs.totals ?? {};
   return (
     <>
@@ -673,8 +699,8 @@ export function Lab() {
         Desired state goes to the compacted <span className="mono">ex11.lab.control.v1</span> (one key per component,
         each change a new <i>generation</i>); components report what they applied to{" "}
         <span className="mono">ex11.lab.state.v1</span>. Both survive pod restarts: everyone re-reads them from the
-        start. Every change is in the <a href={href("topics", AUDIT_TOPIC, "messages")}>audit trail</a>. The lab
-        consumers' panels (stop, crash, slow) arrive with K.4b, Spark's with K.5.
+        start. Every change is in the <a href={href("topics", AUDIT_TOPIC, "messages")}>audit trail</a> and marked on the
+        timeline. Spark's panels arrive with K.5.
       </p>
       <Status state={lab}>
         {(v) => (
@@ -684,10 +710,20 @@ export function Lab() {
             <Status state={schema}>
               {(sv) =>
                 v.components.map((c) => (
-                  <ComponentPanel key={c.name} c={c} root={sv.schema as JsonSchema} onDone={lab.reload} />
+                  <Fragment key={c.name}>
+                    <ComponentPanel
+                      c={c}
+                      root={sv.schema as JsonSchema}
+                      onDone={lab.reload}
+                      extra={c.instance_count > 0 ? <LabConsumers c={c} onDone={lab.reload} /> : undefined}
+                    />
+                    {c.name === "market-sim" && <Runs runs={v.runs} root={sv.schema as JsonSchema} onDone={lab.reload} />}
+                  </Fragment>
                 ))
               }
             </Status>
+            <TimelinePanel />
+            <Brokers />
             <Platform p={v.platform} />
           </>
         )}

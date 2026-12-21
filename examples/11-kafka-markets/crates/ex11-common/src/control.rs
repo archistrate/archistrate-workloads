@@ -315,6 +315,274 @@ impl AuditorKnobs {
     }
 }
 
+/// What the Lab asks of one lab consumer (DESIGN §7.5). Pause is not stop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConsumerState {
+    /// Not in any group (★: every instance starts stopped). From running or
+    /// paused: commit, then `close()`, so the member leaves and its partitions move at once.
+    #[default]
+    Stopped,
+    Running,
+    /// `pause()` every assigned partition and keep polling: the member keeps its
+    /// partitions (no rebalance) and its lag grows.
+    Paused,
+    /// The worker process exits 137 without leaving the group or committing. Back
+    /// up, the instance stays out of the group until the spec changes again.
+    Crashed,
+}
+
+impl ConsumerState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConsumerState::Stopped => "stopped",
+            ConsumerState::Running => "running",
+            ConsumerState::Paused => "paused",
+            ConsumerState::Crashed => "crashed",
+        }
+    }
+}
+
+/// When a lab consumer commits (DESIGN §7.5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommitStrategy {
+    /// librdkafka's auto-commit every `auto_commit_ms` of the offsets stored after
+    /// processing (★): a crash reprocesses up to one interval.
+    #[default]
+    Auto,
+    /// Commit a batch before processing it: at-most-once (a crash loses the rest of the batch).
+    Before,
+    /// Commit a batch after processing it: at-least-once (a crash reprocesses the batch).
+    After,
+    /// Consume-transform-produce into `<topic>.out` with the offsets in the
+    /// transaction: exactly-once for `read_committed` readers of the output.
+    Transactional,
+}
+
+/// A lab consumer's spec. Key `lab-consumer` holds the settings shared by every
+/// instance, key `lab-consumer/<n>` one instance's overrides; a missing field
+/// means the shared value, then the Git default ([`LabConsumerKnobs::default`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LabConsumerSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ConsumerState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing_delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<CommitStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_commit_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_protocol: Option<GroupProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignor: Option<Assignor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_membership: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_timeout_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_poll_interval_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_after: Option<u64>,
+}
+
+impl LabConsumerSpec {
+    /// `over` (an instance's overrides) on top of `self` (the shared spec).
+    pub fn overlay(&self, over: &Self) -> Self {
+        Self {
+            state: over.state.or(self.state),
+            topic: over.topic.clone().or_else(|| self.topic.clone()),
+            group: over.group.clone().or_else(|| self.group.clone()),
+            processing_delay_ms: over.processing_delay_ms.or(self.processing_delay_ms),
+            commit: over.commit.or(self.commit),
+            auto_commit_ms: over.auto_commit_ms.or(self.auto_commit_ms),
+            group_protocol: over.group_protocol.or(self.group_protocol),
+            assignor: over.assignor.or(self.assignor),
+            static_membership: over.static_membership.or(self.static_membership),
+            session_timeout_ms: over.session_timeout_ms.or(self.session_timeout_ms),
+            max_poll_interval_ms: over.max_poll_interval_ms.or(self.max_poll_interval_ms),
+            crash_after: over.crash_after.or(self.crash_after),
+        }
+    }
+}
+
+/// The topics a lab consumer may read (its ACLs: prefixes `ex11.markets.`, `ex11.scratch.`).
+pub fn lab_consumer_topic_ok(topic: &str) -> bool {
+    let rest = topic
+        .strip_prefix("ex11.markets.")
+        .or_else(|| topic.strip_prefix(crate::topics::SCRATCH_PREFIX));
+    rest.is_some_and(|r| {
+        r.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && r.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+    })
+}
+
+/// The lab consumers' group prefix (their ACL); `ex11.lab-consumer.reader` is the control reader.
+pub const LAB_CONSUMER_GROUP_PREFIX: &str = "ex11.lab-consumer";
+
+/// A lab consumer's effective settings: the Git defaults, the shared spec, the instance's overrides.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LabConsumerKnobs {
+    pub state: ConsumerState,
+    pub topic: String,
+    pub group: String,
+    /// A sleep per record: a slow consumer. Past `max_poll_interval_ms` per batch, the member is kicked out.
+    pub processing_delay_ms: u32,
+    pub commit: CommitStrategy,
+    /// `auto.commit.interval.ms` of `commit: auto`.
+    pub auto_commit_ms: u32,
+    pub group_protocol: GroupProtocol,
+    /// The classic protocol's assignor (the consumer protocol assigns on the broker).
+    pub assignor: Assignor,
+    /// `group.instance.id` = the pod name: a member that returns within the session timeout keeps its partitions.
+    pub static_membership: bool,
+    /// Classic protocol only; the consumer protocol's is the broker's `group.consumer.session.timeout.ms`.
+    pub session_timeout_ms: u32,
+    pub max_poll_interval_ms: u32,
+    /// Crash (exit 137) after this many records since the consumer joined: mid-batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crash_after: Option<u64>,
+}
+
+impl Default for LabConsumerKnobs {
+    fn default() -> Self {
+        Self {
+            state: ConsumerState::Stopped,
+            topic: crate::topics::TRADES.to_owned(),
+            group: format!("{LAB_CONSUMER_GROUP_PREFIX}.demo"),
+            processing_delay_ms: 0,
+            commit: CommitStrategy::Auto,
+            auto_commit_ms: 5000,
+            group_protocol: GroupProtocol::Classic,
+            assignor: Assignor::CooperativeSticky,
+            static_membership: false,
+            session_timeout_ms: 45_000,
+            max_poll_interval_ms: 300_000,
+            crash_after: None,
+        }
+    }
+}
+
+impl LabConsumerKnobs {
+    /// The spec applied to these settings; the ranges are `control.v1.json`'s.
+    pub fn apply(&self, s: &LabConsumerSpec) -> Result<Self, String> {
+        let topic = s.topic.clone().unwrap_or_else(|| self.topic.clone());
+        if !lab_consumer_topic_ok(&topic) {
+            return Err(format!(
+                "topic {topic} is not an ex11.markets.* or ex11.scratch.* topic"
+            ));
+        }
+        let group = s.group.clone().unwrap_or_else(|| self.group.clone());
+        let suffix_ok = group
+            .strip_prefix(LAB_CONSUMER_GROUP_PREFIX)
+            .and_then(|r| r.strip_prefix('.'))
+            .is_some_and(|r| {
+                r != "reader"
+                    && r.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+                    && r.chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+            });
+        if !suffix_ok {
+            return Err(format!(
+                "group {group} must be {LAB_CONSUMER_GROUP_PREFIX}.<name> (not .reader)"
+            ));
+        }
+        let k = Self {
+            state: s.state.unwrap_or(self.state),
+            topic,
+            group,
+            processing_delay_ms: in_range(
+                "processing_delay_ms",
+                s.processing_delay_ms.unwrap_or(self.processing_delay_ms),
+                0,
+                600_000,
+            )?,
+            commit: s.commit.unwrap_or(self.commit),
+            auto_commit_ms: in_range(
+                "auto_commit_ms",
+                s.auto_commit_ms.unwrap_or(self.auto_commit_ms),
+                100,
+                60_000,
+            )?,
+            group_protocol: s.group_protocol.unwrap_or(self.group_protocol),
+            assignor: s.assignor.unwrap_or(self.assignor),
+            static_membership: s.static_membership.unwrap_or(self.static_membership),
+            session_timeout_ms: in_range(
+                "session_timeout_ms",
+                s.session_timeout_ms.unwrap_or(self.session_timeout_ms),
+                6000,
+                300_000,
+            )?,
+            max_poll_interval_ms: in_range(
+                "max_poll_interval_ms",
+                s.max_poll_interval_ms.unwrap_or(self.max_poll_interval_ms),
+                6000,
+                3_600_000,
+            )?,
+            crash_after: s.crash_after.or(self.crash_after),
+        };
+        if k.crash_after
+            .is_some_and(|n| !(1..=10_000_000).contains(&n))
+        {
+            return Err("crash_after must be in 1..=10000000".into());
+        }
+        // librdkafka refuses the classic protocol's member when it would be kicked out before it is missed.
+        if k.group_protocol == GroupProtocol::Classic
+            && k.max_poll_interval_ms < k.session_timeout_ms
+        {
+            return Err(format!(
+                "max_poll_interval_ms ({}) must be >= session_timeout_ms ({}) (librdkafka)",
+                k.max_poll_interval_ms, k.session_timeout_ms
+            ));
+        }
+        if k.commit == CommitStrategy::Transactional
+            && (!k.topic.starts_with(crate::topics::SCRATCH_PREFIX) || k.topic.ends_with(".out"))
+        {
+            return Err(format!(
+                "commit transactional writes to {}.out: the input must be an ex11.scratch.* topic (not an .out one)",
+                k.topic
+            ));
+        }
+        Ok(k)
+    }
+
+    /// Settings that need a new consumer (and so a rebalance) when they change.
+    pub fn consumer_changes(&self, other: &Self) -> bool {
+        (
+            &self.topic,
+            &self.group,
+            self.commit,
+            self.auto_commit_ms,
+            self.group_protocol,
+            self.assignor,
+            self.static_membership,
+            self.session_timeout_ms,
+            self.max_poll_interval_ms,
+        ) != (
+            &other.topic,
+            &other.group,
+            other.commit,
+            other.auto_commit_ms,
+            other.group_protocol,
+            other.assignor,
+            other.static_membership,
+            other.session_timeout_ms,
+            other.max_poll_interval_ms,
+        )
+    }
+
+    /// `<topic>.out`, the output of `commit: transactional`.
+    pub fn output_topic(&self) -> String {
+        format!("{}.out", self.topic)
+    }
+}
+
 /// `max` or a wall-clock rate in events per second.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -381,6 +649,8 @@ pub enum Phase {
     Stopped,
     /// A consumer that `pause()`d its partitions: still in its group, lag grows.
     Paused,
+    /// A lab consumer that crashed as asked (exit 137) and stays out of its group (K.4b).
+    Crashed,
     Done,
     Failed,
     Cancelled,
@@ -439,6 +709,10 @@ pub struct Status {
     /// Consumers (K.4+): group, partitions, lag and counters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumer: Option<Box<ConsumerStatus>>,
+    /// A one-shot action done at this generation (a lab consumer's crash): written
+    /// before acting, so a restart never repeats it (DESIGN §6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crashed_generation: Option<u64>,
 }
 
 /// What a consumer reports next to its phase (lake-sink, market-auditor; K.4+).
@@ -519,6 +793,17 @@ pub struct RunState {
 pub mod keys {
     pub fn spec(component: &str) -> String {
         component.to_owned()
+    }
+    /// One instance's overrides on the control topic: `<component>/<ordinal>` (`lab-consumer/3`).
+    pub fn instance(component: &str, ordinal: u32) -> String {
+        format!("{component}/{ordinal}")
+    }
+    /// `<component>/<ordinal>` → the ordinal.
+    pub fn instance_ordinal(component: &str, key: &str) -> Option<u32> {
+        let n = key.strip_prefix(component)?.strip_prefix('/')?;
+        (!n.is_empty() && n.len() <= 3 && n.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| n.parse().ok())
+            .flatten()
     }
     pub fn run(component: &str, run_id: &str) -> String {
         format!("{component}/run/{run_id}")
