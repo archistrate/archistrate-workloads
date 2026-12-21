@@ -11,6 +11,9 @@ labels:
 resources:
   - kafka-ca.yaml
   - market-sim.yaml
+  - kafka-console.yaml
+  - oauth2-proxy.yaml
+  - httproute.yaml
   - network-policies.yaml
 images:
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services

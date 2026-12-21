@@ -1,0 +1,37 @@
+:root {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #1d2330;
+  background: #f6f7f9;
+  --accent: #2459c9;
+}
+body { margin: 0; }
+header {
+  display: flex; align-items: center; gap: 2rem; padding: 0.6rem 1.5rem;
+  background: #1d2330; color: #fff;
+}
+header a { color: #c9d3e6; text-decoration: none; margin-right: 1rem; }
+header a.active { color: #fff; font-weight: 600; }
+header a.sub { font-size: 0.9em; }
+.brand { font-weight: 700; }
+.user { margin-left: auto; font-size: 0.9em; }
+main { padding: 1rem 1.5rem 3rem; max-width: 1400px; }
+h1 { font-size: 1.4rem; }
+h2 { font-size: 1.1rem; margin-top: 1.8rem; }
+a { color: var(--accent); }
+table { border-collapse: collapse; width: 100%; background: #fff; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid #e3e6eb; vertical-align: top; }
+th { background: #eef0f4; font-weight: 600; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+.muted { color: #6b7385; }
+.error { color: #a4161a; }
+.crumbs { font-size: 0.9em; }
+.badge { display: inline-block; padding: 0 0.4rem; border-radius: 0.6rem; font-size: 0.75rem; margin-right: 0.3rem; }
+.badge.ok { background: #d8f3dc; color: #1b4332; }
+.badge.warn { background: #fff3bf; color: #7a5b00; }
+.badge.bad { background: #ffd6d6; color: #a4161a; }
+.badge.info { background: #dbe7ff; color: #1d3f8f; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1.2rem; }
+dl.facts dt { color: #6b7385; }
+dl.facts dd { margin: 0; }
+input { margin: 0.4rem 0; padding: 0.2rem 0.4rem; }
+pre.yaml { background: #fff; padding: 0.8rem; overflow: auto; font-size: 0.8rem; border: 1px solid #e3e6eb; }

@@ -1,0 +1,41 @@
+# https://kafka-lab.kind.archistrate.dev -> oauth2-proxy (shared kgateway; the
+# hostname is in the platform's KIND_HOSTNAMES, platform P6). Plain HTTP redirects.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: kafka-lab
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: archistrate-gateway
+      namespace: kgateway-system
+      sectionName: https
+  hostnames:
+    - kafka-lab.kind.archistrate.dev
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - {group: "", kind: Service, name: kafka-console-oauth2-proxy, port: 4180, weight: 1}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: kafka-lab-http-to-https
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: archistrate-gateway
+      namespace: kgateway-system
+      sectionName: http
+  hostnames:
+    - kafka-lab.kind.archistrate.dev
+  rules:
+    # Explicit default match: the CRD defaults it when omitted (a permanent Argo CD diff).
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      filters:
+        - type: RequestRedirect
+          requestRedirect: {scheme: https, statusCode: 301}

@@ -85,6 +85,25 @@ jobs:
           tar -xzf /tmp/cargo-deny.tgz -C /tmp
           "/tmp/${name}/cargo-deny" check licenses sources
 
+  # Web UIs (every package-lock.json): type-check and the npm license gate
+  # (docs/adr/0002-workload-images.md, decision 8). The image builds repeat both.
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: npm ci + typecheck + licenses
+        run: |
+          set -euo pipefail
+          mapfile -t dirs < <(git ls-files '*package-lock.json' | xargs -r -n1 dirname)
+          if (( ${#dirs[@]} == 0 )); then echo "No UI projects."; exit 0; fi
+          for d in "${dirs[@]}"; do
+            echo "==> $d"
+            (cd "$d" && npm ci --no-audit --no-fund && npm run typecheck && npm run licenses)
+          done
+
   images:
     runs-on: ubuntu-latest
     permissions:
@@ -98,7 +117,7 @@ jobs:
         run: scripts/images/check.sh
 
   ci-ok:
-    needs: [lint, render, rust, images]
+    needs: [lint, render, rust, ui, images]
     if: always()
     runs-on: ubuntu-latest
     steps:

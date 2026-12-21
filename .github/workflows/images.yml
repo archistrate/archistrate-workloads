@@ -12,6 +12,12 @@
 # (scripts/images/pin.sh); ci.yml's `images` job checks it. Only GITHUB_TOKEN.
 # Org policy allows actions/* and docker/setup-buildx-action, so builds use the
 # docker CLI directly.
+#
+# Build cache (ADR 0002, decision 9): BuildKit's GitHub Actions cache, one scope
+# per image x arch, holding the cargo-chef dependency layers. Branches can read
+# only their own and main's cache entries, so a push to main re-runs the build
+# of every image whose inputs changed with a cache-only output (`warm`): nothing
+# is pushed or tagged, and the next branch starts warm.
 # ---------------------------------------------------------------------------
 name: images
 
@@ -39,9 +45,17 @@ jobs:
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - id: plan
         name: Images to build
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          matrix="$(scripts/images/plan.sh)"
+          if [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_EVENT_NAME" == push \
+                && -n "$BEFORE" && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
+            git fetch --quiet --depth=1 origin "$BEFORE"
+            matrix="$(scripts/images/plan.sh --warm "$BEFORE")"
+          else
+            matrix="$(scripts/images/plan.sh)"
+          fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "$matrix" | jq .
 
@@ -59,19 +73,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      # The cache service's URL and token reach only JavaScript actions; export
+      # them so `docker buildx --cache-*=type=gha` can use them.
+      - name: Expose the Actions cache to buildx
+        uses: actions/github-script@v7
+        with:
+          script: |
+            for (const [k, v] of Object.entries(process.env)) {
+              if (k.startsWith('ACTIONS_') && v) core.exportVariable(k, v);
+            }
       - name: Log in to GHCR
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Build and push by digest
+      - name: ${{ matrix.image.warm && 'Warm the build cache' || 'Build and push by digest' }}
         env:
           REPOSITORY: ${{ matrix.image.repository }}
           CONTEXT: ${{ matrix.image.context }}
           DOCKERFILE: ${{ matrix.image.dockerfile }}
           ARCH: ${{ matrix.arch.name }}
+          NAME: ${{ matrix.image.name }}
+          FILE: ${{ matrix.image.file }}
+          WARM: ${{ matrix.image.warm }}
         run: |
           set -euo pipefail
+          scope="$(dirname "$FILE")/$NAME/$ARCH"
+          cache=(--cache-from "type=gha,scope=$scope" --cache-to "type=gha,scope=$scope,mode=max,ignore-error=true")
+          if [[ "$WARM" == true ]]; then
+            docker buildx build "$CONTEXT" --file "$DOCKERFILE" --platform "linux/$ARCH" "${cache[@]}" \
+              --output type=cacheonly
+            echo "warmed the build cache $scope"
+            exit 0
+          fi
           docker buildx build "$CONTEXT" \
             --file "$DOCKERFILE" \
             --platform "linux/$ARCH" \
+            "${cache[@]}" \
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
             --label "org.opencontainers.image.revision=${{ github.sha }}" \
             --label "org.opencontainers.image.licenses=Apache-2.0" \
@@ -83,7 +118,8 @@ jobs:
           echo "pushed $REPOSITORY@$digest ($ARCH)"
           mkdir -p /tmp/digests
           touch "/tmp/digests/${digest#sha256:}"
-      - uses: actions/upload-artifact@v4
+      - if: ${{ !matrix.image.warm }}
+        uses: actions/upload-artifact@v4
         with:
           name: digests-${{ matrix.image.name }}-${{ strategy.job-index }}-${{ matrix.arch.name }}
           path: /tmp/digests/*
@@ -92,6 +128,7 @@ jobs:
 
   merge:
     needs: [plan, build]
+    if: ${{ !contains(needs.plan.outputs.matrix, '"warm":true') }}
     strategy:
       matrix:
         image: ${{ fromJSON(needs.plan.outputs.matrix) }}

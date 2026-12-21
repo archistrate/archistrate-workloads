@@ -7,8 +7,9 @@
 #   3. as the BFF: delete consumer groups ex11.* and topics ex11.scratch.*
 #   4. delete the KafkaTopics, then list until ex11.* is empty
 #   5. the RustFS bucket and policies
-#   6. KafkaUsers, Keycloak clients, secrets, Argo CD's Role
-#   7. leftover check (labelled objects + Keycloak clients, RustFS, Kafka topics)
+#   6. KafkaUsers, Keycloak clients, the console's throwaway users, secrets,
+#      Argo CD's Role and the console's Role in `kafka`
+#   7. leftover check (labelled objects + Keycloak clients and users, RustFS, Kafka topics)
 # Known residue: transactional ids expire after transactional.id.expiration.ms (7 days).
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -55,6 +56,9 @@ ex_log "Deleting the RustFS bucket $BUCKET and its policies"
 ex_rustfs_delete "$BUCKET" "${RUSTFS_SAS[@]}"
 
 ex_prereq_delete
+for role in "${CONSOLE_USERS[@]}"; do
+  ex_kc_user_delete "$(console_user "$role")"
+done
 for ns in "$EX_NAMESPACE" "$EX_KC_NAMESPACE"; do
   kubectl -n "$ns" delete secret -l "$EX_SELECTOR" --ignore-not-found >/dev/null
 done
@@ -64,10 +68,13 @@ ex_ok "client secrets deleted"
 # the RustFS bucket and policies, Kafka topics and groups seen in step 4, and any
 # pod in the namespace (the platform owns the namespace and its spark SA).
 ex_extra_leftovers() {
-  local c
-  for c in "${COMPONENTS[@]}"; do
-    [[ -z "$(ex_kcadm get clients -r "$EX_KC_REALM" -q clientId="$(client_id "$c")" --fields clientId --format csv --noquotes)" ]] \
-      || echo "keycloak client $(client_id "$c")"
+  local client role
+  for client in "${COMPONENTS[@]/#/$EX_APP-}" "$CONSOLE_CLIENT"; do
+    [[ -z "$(ex_kcadm get clients -r "$EX_KC_REALM" -q clientId="$client" --fields clientId --format csv --noquotes)" ]] \
+      || echo "keycloak client $client"
+  done
+  for role in "${CONSOLE_USERS[@]}"; do
+    [[ -z "$(ex_kc_user_id "$(console_user "$role")")" ]] || echo "keycloak user $(console_user "$role")"
   done
   ex_kc_example_roles
   ex_rustfs_leftovers "$BUCKET" "${RUSTFS_SAS[@]}"

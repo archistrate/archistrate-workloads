@@ -33,9 +33,12 @@ toml = { version = "1", default-features = false, features = ["parse", "serde"] 
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
+# Images are release builds on every branch, so the tested digest is the deployed
+# one (docs/adr/0002-workload-images.md). No LTO and the default 16 codegen units
+# keep the compile of our own crates short; the runtime cost is irrelevant here.
 [profile.release]
 strip = true
-lto = "thin"
+lto = false
 
 # The statistical tests draw millions of numbers; optimise the RNG crates in test builds.
 [profile.dev.package.rand_chacha]

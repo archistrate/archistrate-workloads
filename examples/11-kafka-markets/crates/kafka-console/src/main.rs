@@ -1,0 +1,166 @@
+//! kafka-console: the backend-for-frontend of the 11-kafka-markets Kafka console
+//! (DESIGN §4.2, §5). It serves the built SPA and a JSON API, behind oauth2-proxy,
+//! and re-validates the user's access token on every API call.
+//!
+//! | Variable | Meaning |
+//! |---|---|
+//! | `CONSOLE_HTTP_ADDR` | listen address (default `0.0.0.0:8080`) |
+//! | `CONSOLE_OIDC_ISSUER` | the realm's issuer URL (`iss` of user tokens) |
+//! | `CONSOLE_OIDC_JWKS_URL` | default `<issuer>/protocol/openid-connect/certs` |
+//! | `CONSOLE_OIDC_CLIENT_ID` | the console's login client (`azp` of user tokens) |
+//! | `CONSOLE_PROMETHEUS_URL` | Prometheus base URL; unset = no metrics |
+//! | `CONSOLE_KAFKA_NAMESPACE` / `CONSOLE_KAFKA_CLUSTER` | the Strimzi `Kafka` CR (default `kafka`/`kafka`) |
+//! | `CONSOLE_UI_DIR` | the built SPA (default `/usr/share/kafka-console/ui`) |
+//! | `EX11_HTTPS_EXTRA_CA` | `:`-separated PEM files also trusted for HTTPS (kind: the gateway CA) |
+//! | `EX11_KAFKA_*`, `EX11_OIDC_*` | the BFF's Kafka identity (`ex11_common::kafka`) |
+
+mod api;
+mod auth;
+mod kafka;
+mod kube;
+mod prom;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result};
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::get;
+use tower_http::services::{ServeDir, ServeFile};
+
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn required(name: &str) -> Result<String> {
+    var(name).with_context(|| format!("environment variable {name} is required"))
+}
+
+/// An HTTPS client that trusts the system store plus `EX11_HTTPS_EXTRA_CA`.
+fn http_client() -> Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10));
+    for path in var("EX11_HTTPS_EXTRA_CA")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|p| !p.is_empty())
+    {
+        match std::fs::read(path) {
+            Ok(pem) => {
+                for cert in reqwest::Certificate::from_pem_bundle(&pem)? {
+                    b = b.add_root_certificate(cert);
+                }
+            }
+            // kind without a local CA (Let's Encrypt): the optional ConfigMap is empty.
+            Err(e) => tracing::info!(path, error = %e, "extra CA not loaded"),
+        }
+    }
+    Ok(b.build()?)
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    ex11_common::init_logging();
+    let issuer = required("CONSOLE_OIDC_ISSUER")?
+        .trim_end_matches('/')
+        .to_owned();
+    let jwks_url = var("CONSOLE_OIDC_JWKS_URL")
+        .unwrap_or_else(|| format!("{issuer}/protocol/openid-connect/certs"));
+    let client_id = required("CONSOLE_OIDC_CLIENT_ID")?;
+    let addr = var("CONSOLE_HTTP_ADDR").unwrap_or_else(|| "0.0.0.0:8080".into());
+    let ui_dir = var("CONSOLE_UI_DIR").unwrap_or_else(|| "/usr/share/kafka-console/ui".into());
+    let http = http_client()?;
+
+    let kafka_env = ex11_common::kafka::KafkaEnv::from_env("console")?;
+    let state = Arc::new(api::AppState {
+        verifier: auth::TokenVerifier::new(
+            issuer.clone(),
+            jwks_url,
+            client_id.clone(),
+            http.clone(),
+        ),
+        kafka: kafka::Kafka::new(&kafka_env)?,
+        prom: prom::Prometheus::new(var("CONSOLE_PROMETHEUS_URL"), http),
+        kube: kube::Kube::in_cluster()?,
+        kafka_namespace: var("CONSOLE_KAFKA_NAMESPACE").unwrap_or_else(|| "kafka".into()),
+        kafka_cluster: var("CONSOLE_KAFKA_CLUSTER").unwrap_or_else(|| "kafka".into()),
+    });
+    tracing::info!(
+        principal = kafka_env.principal(),
+        issuer,
+        client_id,
+        prometheus = state.prom.enabled(),
+        "kafka-console starting"
+    );
+
+    // Ready once the JWKS loaded: without it every API call would be a 401.
+    let ready = Arc::new(AtomicBool::new(false));
+    {
+        let (state, ready) = (state.clone(), ready.clone());
+        tokio::spawn(async move {
+            loop {
+                match state.verifier.warm_up().await {
+                    Ok(n) => {
+                        tracing::info!(keys = n, "JWKS loaded");
+                        ready.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(e) => tracing::warn!(error = format!("{e:#}"), "JWKS not loaded yet"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+    }
+
+    let api = Router::new()
+        .route("/me", get(api::me))
+        .route("/cluster", get(api::cluster))
+        .route("/brokers/{id}", get(api::broker))
+        .route("/topics", get(api::topics))
+        .route("/topics/{name}", get(api::topic))
+        .route("/topics/{name}/partitions/{id}", get(api::partition))
+        .fallback(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                axum::Json(serde_json::json!({"error": "no such API"})),
+            )
+        })
+        .with_state(state);
+    let spa = ServeDir::new(&ui_dir).fallback(ServeFile::new(format!("{ui_dir}/index.html")));
+    let app = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route(
+            "/readyz",
+            get(move || {
+                let ready = ready.clone();
+                async move {
+                    if ready.load(Ordering::Relaxed) {
+                        (StatusCode::OK, "ready")
+                    } else {
+                        (StatusCode::SERVICE_UNAVAILABLE, "loading JWKS")
+                    }
+                }
+            }),
+        )
+        .nest("/api", api)
+        .fallback_service(spa);
+
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .with_context(|| format!("binding {addr}"))?;
+    tracing::info!(addr, "listening");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
+/// SIGTERM (Kubernetes) or Ctrl-C.
+async fn shutdown() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("installing the SIGTERM handler");
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}
