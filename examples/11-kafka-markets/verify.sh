@@ -172,13 +172,20 @@ partition_view() {
 # The verification groups: one per protocol, read by ex11-lab Jobs as the lab identity.
 G_CLASSIC=ex11.lab.verify.classic
 G_CONSUMER=ex11.lab.verify.consumer
-start_groups() { # background Jobs that hold both groups for ~3 minutes
+start_groups() { # background Jobs that hold both groups for 2 minutes
   local g proto
   for g in "$G_CLASSIC" "$G_CONSUMER"; do
     proto="${g##*.}"
-    lab lab consume --group "$g" --topic "$T" --protocol "$proto" --seconds 180 --rate 20 >"$JAR_DIR/$proto.log" 2>&1 &
+    lab lab consume --group "$g" --topic "$T" --protocol "$proto" --seconds 120 --rate 20 >"$JAR_DIR/$proto.log" 2>&1 &
     GROUP_PIDS+=("$!")
   done
+}
+groups_finished() { # both readers ran their 2 minutes and left their groups (exit 0)
+  local p rc=0
+  for p in "${GROUP_PIDS[@]}"; do wait "$p" || rc=1; done
+  GROUP_PIDS=()
+  cat "$JAR_DIR/classic.log" "$JAR_DIR/consumer.log" >&2
+  return "$rc"
 }
 api_status() { # <role> <path> <expected status>
   local got
@@ -355,11 +362,10 @@ else
   printf '  FAIL %s\n' "port-forward to svc/kafka-console" >&2; failures=$((failures + 1))
 fi
 
-ex_log "Removing the verification groups"
-for p in "${GROUP_PIDS[@]}"; do wait "$p" 2>/dev/null || true; done
-GROUP_PIDS=()
-quiet_lab lab console-bff cleanup --groups ex11.lab.verify. --topics ex11.scratch.verify. \
-  || { printf '  FAIL %s\n' "deleting the verification groups" >&2; failures=$((failures + 1)); }
+ex_log "The verification groups"
+check "both group readers ran to the end and left their groups" groups_finished
+check "the verification groups are deleted (as $(client_id console-bff))" \
+  quiet_lab console-bff cleanup --groups ex11.lab.verify. --topics ex11.scratch.verify.
 
 if (( failures )); then ex_die "$failures check(s) failed."; fi
 ex_log "All checks passed."

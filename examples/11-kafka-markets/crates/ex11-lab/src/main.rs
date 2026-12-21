@@ -634,9 +634,13 @@ fn consume(
     }
     let ctx = Ctx::default();
     let mut cfg = env.consumer(Some(group), true)?;
-    // Small fetches interleave the partitions in the local queue.
+    // Small fetches interleave the partitions in the local queue, and a small
+    // queue fits the Job's memory limit: librdkafka prefetches up to 64 MiB by default.
     cfg.set("group.protocol", protocol)
-        .set("max.partition.fetch.bytes", "65536");
+        .set("max.partition.fetch.bytes", "65536")
+        .set("fetch.max.bytes", "1048576")
+        .set("queued.min.messages", "1000")
+        .set("queued.max.messages.kbytes", "4096");
     let c: BaseConsumer<Ctx> = cfg.create_with_context(ctx.clone())?;
     c.subscribe(&[topic])?;
     let pause = Duration::from_secs_f64(1.0 / f64::from(rate.max(1)));
