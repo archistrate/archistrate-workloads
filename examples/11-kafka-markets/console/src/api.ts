@@ -104,6 +104,8 @@ export interface TopicDetail {
   gitops: CrRef | null;
   kafka_topic: unknown;
   metrics: boolean;
+  schema: string | null;
+  acls: AclEntry[];
 }
 
 export interface ReplicaView {
@@ -127,6 +129,144 @@ export interface BrokerDetail {
   configs: ConfigValue[];
 }
 
+// ---- K.2b: messages, live tail, consumer groups, schemas, ACLs
+
+export type Decoded =
+  | { encoding: "json"; data: unknown }
+  | { encoding: "text"; data: string }
+  | { encoding: "base64"; data: string };
+
+export interface HeaderView {
+  key: string;
+  value: string | null;
+}
+
+export interface KafkaRecord {
+  partition: number;
+  offset: number;
+  timestamp: number | null;
+  timestamp_type: string | null;
+  key: Decoded | null;
+  value: Decoded | null;
+  value_bytes: number;
+  truncated: boolean;
+  headers: HeaderView[];
+  schema: string | null;
+  schema_error: string | null;
+}
+
+export interface RangeView {
+  partition: number;
+  log_start: number;
+  log_end: number;
+  start: number;
+  next: number;
+  done: boolean;
+}
+
+export interface Browse {
+  topic: string;
+  mode: "newest" | "offset" | "timestamp";
+  partitions: number;
+  key_partition: number | null;
+  key: string | null;
+  filter: string | null;
+  read_committed: boolean;
+  limit: number;
+  scan_limit: number;
+  scanned: number;
+  incomplete: boolean;
+  ranges: RangeView[];
+  records: KafkaRecord[];
+}
+
+export interface GroupSummary {
+  id: string;
+  state: string;
+  protocol: string;
+  simple: boolean;
+  members: number;
+  assignor: string;
+  coordinator: number | null;
+  topics: string[];
+  lag: number | null;
+  error: string | null;
+}
+
+export interface TopicPartition {
+  topic: string;
+  partition: number;
+}
+
+export interface Member {
+  member_id: string;
+  group_instance_id: string | null;
+  client_id: string;
+  host: string;
+  assignment: TopicPartition[];
+  target_assignment: TopicPartition[] | null;
+}
+
+export interface GroupDescription {
+  id: string;
+  error: string | null;
+  state: string;
+  protocol: string;
+  simple: boolean;
+  assignor: string;
+  coordinator: number | null;
+  members: Member[];
+}
+
+export interface GroupPartition {
+  topic: string;
+  partition: number;
+  committed: number | null;
+  log_end: number | null;
+  lag: number | null;
+  member_id: string | null;
+  client_id: string | null;
+  host: string | null;
+}
+
+// [unix seconds, value]
+export type Point = [number, number];
+
+export interface GroupDetail {
+  group: GroupDescription;
+  partitions: GroupPartition[];
+  total_lag: number;
+  history: {
+    window_seconds: number;
+    step_seconds: number;
+    total: Point[];
+    partitions: { topic: string; partition: number | null; points: Point[] }[];
+  };
+  metrics: boolean;
+  acls: AclEntry[];
+}
+
+export interface AclEntry {
+  user: string;
+  resource_type: string;
+  name: string;
+  pattern: string;
+  operations: string[];
+  host: string;
+  effect: string;
+}
+
+export interface AclsView {
+  super_users: string[];
+  users: { name: string; ready: boolean; acls: AclEntry[] }[];
+}
+
+export interface SchemaView {
+  name: string;
+  url: string;
+  schema: unknown;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -141,14 +281,53 @@ export async function get<T>(path: string): Promise<T> {
     // The oauth2-proxy session expired: a reload signs in again.
     window.location.reload();
   }
-  if (!r.ok) {
-    let message = r.statusText;
-    try {
-      message = ((await r.json()) as { error?: string }).error ?? message;
-    } catch {
-      // not JSON (e.g. an oauth2-proxy error page)
-    }
-    throw new ApiError(r.status, message);
-  }
+  if (!r.ok) throw await errorOf(r);
   return (await r.json()) as T;
+}
+
+async function errorOf(r: Response): Promise<ApiError> {
+  let message = r.statusText;
+  try {
+    message = ((await r.json()) as { error?: string }).error ?? message;
+  } catch {
+    // not JSON (e.g. an oauth2-proxy error page)
+  }
+  return new ApiError(r.status, message);
+}
+
+// Read a Server-Sent Events stream with fetch (EventSource hides HTTP statuses,
+// e.g. the 429 for a fourth tail), calling onEvent per event until the server
+// ends it or `signal` aborts.
+export async function streamEvents(
+  path: string,
+  signal: AbortSignal,
+  onEvent: (event: string, data: unknown) => void,
+): Promise<void> {
+  const r = await fetch(`/api${path}`, {
+    headers: { Accept: "text/event-stream" },
+    credentials: "same-origin",
+    signal,
+  });
+  if (r.status === 401) window.location.reload();
+  if (!r.ok || !r.body) throw await errorOf(r);
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    buffer += value;
+    let end = buffer.indexOf("\n\n");
+    while (end >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      let event = "message";
+      const data: string[] = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      }
+      if (data.length > 0) onEvent(event, JSON.parse(data.join("\n")));
+      end = buffer.indexOf("\n\n");
+    }
+  }
 }

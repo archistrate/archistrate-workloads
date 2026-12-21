@@ -18,6 +18,23 @@ pub fn dlq(topic: &str) -> String {
     format!("{topic}.dlq")
 }
 
+/// The schema (`schemas/<name>.json`) of a topic's records. DLQs keep the failed
+/// record as it was and scratch topics take anything, so they have none: a
+/// record's own `ce_dataschema` header names its schema there.
+pub fn schema_of(topic: &str) -> Option<&'static str> {
+    match topic {
+        TRADES => Some("trade.v1"),
+        QUOTES => Some("quote.v1"),
+        INSTRUMENTS => Some("instrument.v1"),
+        BARS_1M => Some("bar-1m.v1"),
+        CONTROL => Some("control.v1"),
+        STATE => Some("state.v1"),
+        AUDIT => Some("audit.v1"),
+        EVENTS => Some("lab-event.v1"),
+        _ => None,
+    }
+}
+
 /// Topics a bounded run may target: the market topics and scratch topics.
 pub fn is_run_target(topic: &str) -> bool {
     topic.starts_with("ex11.markets.") || topic.starts_with(SCRATCH_PREFIX)

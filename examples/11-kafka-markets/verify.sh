@@ -9,6 +9,10 @@
 # cluster -> topic -> partition through the BFF API; `nobody` (no Kafka role) is
 # refused by oauth2-proxy (403); the BFF itself refuses a missing token and a
 # token issued to another client (401), reached through a port-forward.
+# K.2b: the viewer reads messages (offset, timestamp, key, content filter), a live
+# tail (SSE through oauth2-proxy and kgateway; a 4th one is refused) that moves no
+# offsets, two running groups (classic and consumer protocol, ex11-lab Jobs) with
+# lag per partition and Kafka Exporter history, a schema and the ACLs.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -107,7 +111,12 @@ check "a client without a valid token is refused (SASL authentication failure)" 
 ex_log "Console (K.2): $EX11_CONSOLE_URL through oauth2-proxy, as the throwaway users"
 JAR_DIR="$(mktemp -d)"
 PF_PID=""
-cleanup() { [[ -n "$PF_PID" ]] && kill "$PF_PID" 2>/dev/null; rm -rf "$JAR_DIR"; }
+GROUP_PIDS=()
+cleanup() {
+  [[ -n "$PF_PID" ]] && kill "$PF_PID" 2>/dev/null
+  local p; for p in "${GROUP_PIDS[@]}"; do kill "$p" 2>/dev/null; done
+  rm -rf "$JAR_DIR"
+}
 trap cleanup EXIT
 api() { # <role> <path> [jq filter]: GET through oauth2-proxy as that user; the JSON (or filtered) on stdout
   local status
@@ -159,6 +168,126 @@ partition_view() {
   api viewer "/topics/$T/partitions/0" '(.replicas | length) == 3 and ([.replicas[] | select(.leader)] | length) == 1
     and all(.replicas[]; .in_sync and .size_bytes != null)' >/dev/null
 }
+# ---- K.2b: messages, live tail, consumer groups, schemas, ACLs
+# The verification groups: one per protocol, read by ex11-lab Jobs as the lab identity.
+G_CLASSIC=ex11.lab.verify.classic
+G_CONSUMER=ex11.lab.verify.consumer
+start_groups() { # background Jobs that hold both groups for ~3 minutes
+  local g proto
+  for g in "$G_CLASSIC" "$G_CONSUMER"; do
+    proto="${g##*.}"
+    lab lab consume --group "$g" --topic "$T" --protocol "$proto" --seconds 180 --rate 20 >"$JAR_DIR/$proto.log" 2>&1 &
+    GROUP_PIDS+=("$!")
+  done
+}
+api_status() { # <role> <path> <expected status>
+  local got
+  got="$(ex_oidc_get "$EX11_CONSOLE_URL/api$2" "$JAR_DIR/$1" "$JAR_DIR/status-body")"
+  printf '    GET /api%s: HTTP %s %s\n' "$2" "$got" "$(head -c 200 "$JAR_DIR/status-body")" >&2
+  [[ "$got" == "$3" ]]
+}
+messages_by_offset() {
+  local end start m
+  end="$(api viewer "/topics/$T/partitions/0" .partition.log_end_offset)" || return 1
+  start=$(( end - 100 ))
+  m="$(api viewer "/topics/$T/messages?partition=0&offset=$start&limit=20")" || return 1
+  printf '    %s/0 from %s: %s records, offsets %s..%s\n' "$T" "$start" "$(jq '.records | length' <<<"$m")" \
+    "$(jq '.records[0].offset' <<<"$m")" "$(jq '.records[-1].offset' <<<"$m")" >&2
+  jq -r '.records[0].key.data' <<<"$m" >"$JAR_DIR/key"
+  jq -e --argjson s "$start" '.mode == "offset" and (.records | length) == 20 and .records[0].offset >= $s
+    and ([.records[].offset] | . == sort) and all(.records[]; .partition == 0 and .value.encoding == "json"
+    and .schema == "trade.v1" and .schema_error == null and .timestamp_type == "create"
+    and any(.headers[]; .key == "ce_type"))' <<<"$m" >/dev/null
+}
+messages_newest() {
+  api viewer "/topics/$T/messages?limit=30" '.mode == "newest" and (.records | length) == 30 and (.ranges | length) == 6
+    and ([.records[].partition] | unique | length) > 1' >/dev/null
+}
+messages_by_time() {
+  local since=$(( ($(date +%s) - 120) * 1000 ))
+  api viewer "/topics/$T/messages?timestamp=$since&limit=20" \
+    '.mode == "timestamp" and (.records | length) > 0 and all(.records[]; .timestamp >= '"$since"')' >/dev/null
+}
+messages_by_key() {
+  local key m
+  key="$(cat "$JAR_DIR/key")"
+  [[ -n "$key" && "$key" != null ]] || { echo "    no key from the offset read" >&2; return 1; }
+  m="$(api viewer "/topics/$T/messages?key=$key&limit=10")" || return 1
+  printf '    key %s -> partition %s (murmur2 mod 6), %s records in the last %s read\n' "$key" \
+    "$(jq .key_partition <<<"$m")" "$(jq '.records | length' <<<"$m")" "$(jq .scanned <<<"$m")" >&2
+  # The key came from partition 0, so Java's partitioner must put it there.
+  jq -e --arg k "$key" '.key_partition == 0 and (.ranges | length) == 1 and (.records | length) > 0
+    and all(.records[]; .key.data == $k and .partition == 0)' <<<"$m" >/dev/null
+}
+messages_filter() {
+  local key
+  key="$(cat "$JAR_DIR/key")"
+  api viewer "/topics/$T/messages?partition=0&filter=%2Fsecurity_id%3D$key&limit=10" \
+    "(.records | length) > 0 and .scanned <= 10000 and all(.records[]; .value.data.security_id == \"$key\")" >/dev/null
+}
+tail_streams() { # an SSE tail through oauth2-proxy and kgateway, ended by the BFF after 8 s
+  local out="$JAR_DIR/tail.sse"
+  _ex_oidc_curl -N --max-time 30 -b "$JAR_DIR/viewer" -H 'Accept: text/event-stream' \
+    "$EX11_CONSOLE_URL/api/tail/$T?seconds=8" -o "$out" || true
+  printf '    events: start %s, records %s (%s records), end %s\n' "$(grep -c '^event: start' "$out")" \
+    "$(grep -c '^event: records' "$out")" \
+    "$(sed -n 's/^data: //p' "$out" | jq -s '[.[] | .records? // [] | length] | add // 0')" \
+    "$(grep -c '^event: end' "$out")" >&2
+  grep -q '^event: start' "$out" && grep -q '^event: records' "$out" && grep -q '^event: end' "$out"
+}
+tail_moves_no_offsets() { api_status viewer /groups/ex11.console.reader 404; }
+tail_limit() { # 3 open tails, then a 4th for the same user is refused
+  local pids=() _ got
+  for _ in 1 2 3; do
+    _ex_oidc_curl -N --max-time 30 -b "$JAR_DIR/viewer" -o /dev/null "$EX11_CONSOLE_URL/api/tail/$T?seconds=12" &
+    pids+=("$!")
+  done
+  sleep 5
+  got="$(_ex_oidc_curl -b "$JAR_DIR/viewer" -o "$JAR_DIR/fourth" -w '%{http_code}' "$EX11_CONSOLE_URL/api/tail/$T?seconds=5" || true)"
+  wait "${pids[@]}" 2>/dev/null || true
+  printf '    4th tail: HTTP %s %s\n' "$got" "$(head -c 200 "$JAR_DIR/fourth")" >&2
+  [[ "$got" == 429 ]]
+}
+groups_running() { # both verification groups Stable with a member (up to 150 s)
+  local deadline=$((SECONDS + 150)) g
+  while :; do
+    g="$(api viewer /groups 2>/dev/null || echo '[]')"
+    if jq -e --arg a "$G_CLASSIC" --arg b "$G_CONSUMER" '[.[] | select((.id == $a or .id == $b) and .state == "Stable" and .members >= 1)] | length == 2' <<<"$g" >/dev/null; then
+      jq -r --arg a "$G_CLASSIC" --arg b "$G_CONSUMER" '.[] | select(.id == $a or .id == $b) | "    \(.id): \(.protocol), \(.state), \(.members) member(s), assignor \(.assignor), coordinator \(.coordinator)"' <<<"$g" >&2
+      return 0
+    fi
+    (( SECONDS < deadline )) || { jq -c . <<<"$g" >&2; cat "$JAR_DIR"/*.log >&2 2>/dev/null; return 1; }
+    sleep 5
+  done
+}
+group_lag() { # <group> <protocol>: every partition of T assigned, committed, with a lag
+  local d
+  d="$(api viewer "/groups/$1")" || return 1
+  printf '    %s: total lag %s; %s\n' "$1" "$(jq .total_lag <<<"$d")" \
+    "$(jq -c '[.partitions[] | "\(.partition):\(.lag)"] | join(" ")' <<<"$d")" >&2
+  jq -e --arg t "$T" --arg p "$2" '.group.protocol == $p and (.group.members | length) == 1
+    and ([.partitions[] | select(.topic == $t)] | length) == 6
+    and all(.partitions[] | select(.topic == $t); .committed != null and .lag != null and .log_end != null and .member_id != null)
+    and .total_lag > 0' <<<"$d" >/dev/null
+}
+group_history() { # Kafka Exporter's lag series reach Prometheus (scrape interval; up to 150 s)
+  local deadline=$((SECONDS + 150))
+  while :; do
+    api viewer "/groups/$G_CLASSIC" '(.history.total | length) > 0 and (.history.partitions | length) == 6' >/dev/null 2>&1 && return 0
+    (( SECONDS < deadline )) || return 1
+    sleep 10
+  done
+}
+schema_view() {
+  api viewer "/topics/$T" '.schema == "trade.v1"' >/dev/null \
+    && api viewer /schemas/trade.v1 '.name == "trade.v1" and (.url | endswith("/trade.v1.json")) and .schema.type == "object"' >/dev/null
+}
+acl_view() {
+  api viewer "/topics/$T" '[.acls[] | select(.user == "ex-11-kafka-markets-market-sim" and (.operations | index("Write")))] | length == 1' >/dev/null \
+    && api viewer "/topics/$T" '[.acls[] | select(.user == "ex-11-kafka-markets-auditor" and (.operations | index("Read")))] | length == 1' >/dev/null \
+    && api viewer /acls '[.users[].name] | contains(["ex-11-kafka-markets-market-sim", "ex-11-kafka-markets-console-bff", "ex-11-kafka-markets-auditor", "ex-11-kafka-markets-lab"])' >/dev/null
+}
+
 admin_signs_in() { signs_in admin 200 && me_is admin '.admin'; }
 bff_port_forward() {
   local port
@@ -170,9 +299,9 @@ bff_port_forward() {
   done
   cat "$JAR_DIR/pf.log" >&2; return 1
 }
-bff_status() { # <expected> [curl args...]
+bff_status() { # <expected> [curl args...]: GET /api/topics (BFF_PATH overrides)
   local want="$1" got; shift
-  got="$(curl -s -o /dev/null -w '%{http_code}' "$@" "$BFF/api/topics")"
+  got="$(curl -s -o /dev/null -w '%{http_code}' "$@" "$BFF${BFF_PATH:-/api/topics}")"
   printf '    HTTP %s\n' "$got" >&2
   [[ "$got" == "$want" ]]
 }
@@ -193,17 +322,44 @@ check "viewer: topics are ex11.* only; $T has 6 partitions, RF 3, a GitOps owner
 check "viewer: $T partitions (leaders, ISR 3, log end > 0), its KafkaTopic and min.insync.replicas=2" topic_view
 check "viewer: $T partition sizes and rates from Prometheus" topic_metrics
 check "viewer: partition $T/0 has 3 in-sync replicas and one leader" partition_view
+
+ex_log "Console (K.2b): messages, live tail, consumer groups, schemas, ACLs"
+start_groups
+check "viewer: messages of $T/0 from an offset (20 in order, decoded JSON valid against trade.v1, CloudEvents headers)" messages_by_offset
+check "viewer: the newest 30 messages of $T across its 6 partitions" messages_newest
+check "viewer: messages of $T since a timestamp (ListOffsets by time)" messages_by_time
+check "viewer: messages by key read only the key's murmur2 partition (= the partition it was found on)" messages_by_key
+check "viewer: the content filter /security_id=<key> returns only that security, within the 10k scan bound" messages_filter
+check "viewer: a live tail streams start, records and end events (SSE through kgateway and oauth2-proxy)" tail_streams
+check "the tails moved no offsets: the console's reader group ex11.console.reader doesn't exist (404)" tail_moves_no_offsets
+check "viewer: a 4th live tail while 3 are open is refused (429)" tail_limit
+check "groups $G_CLASSIC and $G_CONSUMER are Stable with one member each" groups_running
+check "viewer: $G_CLASSIC (classic) has lag on each of the 6 partitions of $T, all assigned" group_lag "$G_CLASSIC" classic
+check "viewer: $G_CONSUMER (consumer, KIP-848) has lag on each of the 6 partitions of $T, all assigned" group_lag "$G_CONSUMER" consumer
+check "viewer: $G_CLASSIC's lag history from Kafka Exporter (Prometheus), per partition" group_history
+check "viewer: $T's schema is trade.v1, served from Git" schema_view
+check "viewer: ACLs: market-sim writes and the auditor reads $T; the 4 ex11 KafkaUsers are listed" acl_view
 check "the admin ($(console_user admin)) signs in and is kafka-admin" admin_signs_in
 
 ex_log "Console negative checks"
 check "nobody ($(console_user nobody), no Kafka role) is refused by oauth2-proxy (403)" signs_in nobody 403
+check "viewer: messages of a non-ex11 topic (app-events) are not found (404)" api_status viewer /topics/app-events/messages 404
+check "viewer: a group outside ex11 is not found (404)" api_status viewer /groups/app-events-consumers 404
+check "viewer: an offset without a partition is refused (400)" api_status viewer "/topics/$T/messages?offset=5" 400
 if bff_port_forward; then
   check "the BFF refuses a request without a token (401)" bff_status 401
   check "the BFF refuses a malformed token (401)" bff_status 401 -H "X-Forwarded-Access-Token: not.a.token"
   check "the BFF refuses a token issued to another client, $(client_id console-bff) (401)" bff_refuses_foreign_token
+  BFF_PATH="/api/tail/$T?seconds=1" check "the BFF refuses a live tail without a token (401)" bff_status 401
 else
   printf '  FAIL %s\n' "port-forward to svc/kafka-console" >&2; failures=$((failures + 1))
 fi
+
+ex_log "Removing the verification groups"
+for p in "${GROUP_PIDS[@]}"; do wait "$p" 2>/dev/null || true; done
+GROUP_PIDS=()
+quiet_lab lab console-bff cleanup --groups ex11.lab.verify. --topics ex11.scratch.verify. \
+  || { printf '  FAIL %s\n' "deleting the verification groups" >&2; failures=$((failures + 1)); }
 
 if (( failures )); then ex_die "$failures check(s) failed."; fi
 ex_log "All checks passed."

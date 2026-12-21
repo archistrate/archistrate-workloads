@@ -14,6 +14,13 @@ spec:
   hostnames:
     - kafka-lab.kind.archistrate.dev
   rules:
+    # Live tails (Server-Sent Events) last up to 15 minutes, the BFF's cap. Envoy's
+    # default route timeout (15 s) would cut them; the longer prefix wins over `/`.
+    - matches:
+        - path: {type: PathPrefix, value: /api/tail/}
+      timeouts: {request: 960s}
+      backendRefs:
+        - {group: "", kind: Service, name: kafka-console-oauth2-proxy, port: 4180, weight: 1}
     - matches:
         - path: {type: PathPrefix, value: /}
       backendRefs:

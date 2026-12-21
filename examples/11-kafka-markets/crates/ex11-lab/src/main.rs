@@ -17,7 +17,7 @@ use ex11_common::{schemas, topics};
 use rdkafka::admin::{AdminClient, AdminOptions};
 use rdkafka::client::{Client, DefaultClientContext};
 use rdkafka::config::RDKafkaLogLevel;
-use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
+use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::message::Message;
 use rdkafka::producer::{FutureProducer, FutureRecord};
@@ -29,7 +29,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Parser)]
 #[command(
     version,
-    about = "11-kafka-markets lab CLI: probes, verification, control records, cleanup"
+    about = "11-kafka-markets lab CLI: probes, verification, control records, test groups, cleanup"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -103,6 +103,24 @@ enum Cmd {
         /// Write a tombstone instead (cancels a run; for a spec, back to the Git defaults).
         #[arg(long)]
         delete: bool,
+    },
+    /// Join GROUP and read TOPIC slowly for SECONDS, committing every second: a
+    /// running group with lag on every partition (the console's group checks).
+    /// Partitions without a committed offset start at the log start, committed
+    /// at once, so each assigned partition shows a lag from the first second.
+    Consume {
+        #[arg(long)]
+        group: String,
+        #[arg(long)]
+        topic: String,
+        /// `classic` (JoinGroup/SyncGroup) or `consumer` (KIP-848).
+        #[arg(long, default_value = "classic")]
+        protocol: String,
+        #[arg(long, default_value_t = 120)]
+        seconds: u64,
+        /// Records per second at most.
+        #[arg(long, default_value_t = 20)]
+        rate: u32,
     },
     /// Print topics and consumer groups with PREFIX ("topic <name>" / "group <name>").
     List {
@@ -198,6 +216,13 @@ async fn run(cmd: Cmd) -> Result<bool> {
             by,
             delete,
         } => control(&env, &component, key, &spec, &by, delete).await,
+        Cmd::Consume {
+            group,
+            topic,
+            protocol,
+            seconds,
+            rate,
+        } => consume(&env, &group, &topic, &protocol, seconds, rate),
         Cmd::List { prefix } => list(&env, &prefix, true).map(|_| true),
         Cmd::Cleanup { groups, topics } => cleanup(&env, &groups, &topics).await,
     }
@@ -593,6 +618,85 @@ async fn control(
     }
 }
 
+fn consume(
+    env: &KafkaEnv,
+    group: &str,
+    topic: &str,
+    protocol: &str,
+    seconds: u64,
+    rate: u32,
+) -> Result<bool> {
+    if !group.starts_with(topics::PREFIX) {
+        bail!("{group}: groups must start with {}", topics::PREFIX);
+    }
+    if !matches!(protocol, "classic" | "consumer") {
+        bail!("--protocol must be classic or consumer");
+    }
+    let ctx = Ctx::default();
+    let mut cfg = env.consumer(Some(group), true)?;
+    // Small fetches interleave the partitions in the local queue.
+    cfg.set("group.protocol", protocol)
+        .set("max.partition.fetch.bytes", "65536");
+    let c: BaseConsumer<Ctx> = cfg.create_with_context(ctx.clone())?;
+    c.subscribe(&[topic])?;
+    let pause = Duration::from_secs_f64(1.0 / f64::from(rate.max(1)));
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let (mut seeded, mut consumed, mut last_commit) = (false, 0u64, Instant::now());
+    while Instant::now() < deadline {
+        if let Some(why) = ctx.auth_failed() {
+            println!("authentication failed: {why}");
+            return Ok(false);
+        }
+        match c.poll(Duration::from_millis(100)) {
+            Some(Ok(m)) => {
+                c.store_offset_from_message(&m)?;
+                consumed += 1;
+                std::thread::sleep(pause);
+            }
+            Some(Err(e)) => eprintln!("reading {topic}: {e} (continuing)"),
+            None => {}
+        }
+        if !seeded {
+            let assigned = c.assignment()?;
+            if assigned.count() > 0 {
+                seeded = true;
+                let mut start = TopicPartitionList::new();
+                for e in c.committed(TIMEOUT)?.elements() {
+                    if !matches!(e.offset(), Offset::Offset(_)) {
+                        let (low, _) = c.fetch_watermarks(e.topic(), e.partition(), TIMEOUT)?;
+                        start.add_partition_offset(
+                            e.topic(),
+                            e.partition(),
+                            Offset::Offset(low),
+                        )?;
+                    }
+                }
+                if start.count() > 0 {
+                    c.commit(&start, CommitMode::Sync)?;
+                }
+                println!(
+                    "{group} ({protocol}): assigned {} partitions of {topic}; {} started at the log start",
+                    assigned.count(),
+                    start.count()
+                );
+            }
+        }
+        if last_commit.elapsed() >= Duration::from_secs(1) {
+            last_commit = Instant::now();
+            // Nothing stored since the last commit is not an error here.
+            if let Err(e) = c.commit_consumer_state(CommitMode::Sync)
+                && e.rdkafka_error_code() != Some(RDKafkaErrorCode::NoOffset)
+            {
+                eprintln!("commit: {e} (continuing)");
+            }
+        }
+    }
+    let _ = c.commit_consumer_state(CommitMode::Sync);
+    println!("{group}: consumed {consumed} records of {topic} in {seconds}s, leaving the group");
+    c.unsubscribe();
+    Ok(seeded && consumed > 0)
+}
+
 fn list(env: &KafkaEnv, prefix: &str, print: bool) -> Result<(Vec<String>, Vec<String>)> {
     let (c, _) = consumer(env)?;
     let md = c.fetch_metadata(None, TIMEOUT)?;
@@ -602,11 +706,11 @@ fn list(env: &KafkaEnv, prefix: &str, print: bool) -> Result<(Vec<String>, Vec<S
         .map(|t| t.name().to_owned())
         .filter(|n| n.starts_with(prefix))
         .collect();
-    let groups: Vec<String> = c
-        .fetch_group_list(None, TIMEOUT)?
-        .groups()
-        .iter()
-        .map(|g| g.name().to_owned())
+    // ListConsumerGroups, not the classic ListGroups + DescribeGroups: it also
+    // sees groups on the consumer protocol (KIP-848).
+    let groups: Vec<String> = ex11_common::groups::list(c.client())?
+        .into_iter()
+        .map(|g| g.id)
         .filter(|n| n.starts_with(prefix))
         .collect();
     if print {

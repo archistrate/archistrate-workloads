@@ -35,3 +35,14 @@ dl.facts dt { color: #6b7385; }
 dl.facts dd { margin: 0; }
 input { margin: 0.4rem 0; padding: 0.2rem 0.4rem; }
 pre.yaml { background: #fff; padding: 0.8rem; overflow: auto; font-size: 0.8rem; border: 1px solid #e3e6eb; }
+.nowrap { white-space: nowrap; }
+.small { font-size: 0.8rem; font-weight: normal; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover { background: #f1f4fa; }
+table.compact { width: auto; margin-bottom: 0.6rem; }
+form.toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem; margin: 0.6rem 0 1rem; }
+label.field { display: flex; flex-direction: column; font-size: 0.8rem; color: #6b7385; }
+label.field input, label.field select { margin: 0.1rem 0 0; }
+button { padding: 0.25rem 0.9rem; }
+svg.chart { background: #fff; border: 1px solid #e3e6eb; }
+svg.chart text { font-size: 10px; fill: #6b7385; }

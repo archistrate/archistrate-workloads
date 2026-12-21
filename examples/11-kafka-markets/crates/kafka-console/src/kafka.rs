@@ -1,6 +1,6 @@
 //! What the BFF reads from Kafka with its own identity
 //! (`ex-11-kafka-markets-console-bff`, DESIGN §4.1): metadata, configs and
-//! watermarks. The broker's ACLs scope every answer to `ex11.*`; the BFF also
+//! watermarks here; consumer groups in `groups.rs`, records in `browse.rs`. The broker's ACLs scope every answer to `ex11.*`; the BFF also
 //! filters on the prefix, so it never shows another application's topics.
 //!
 //! librdkafka has no DescribeMetadataQuorum or DescribeLogDirs, and rust-rdkafka
@@ -21,7 +21,9 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct Kafka {
-    admin: Arc<AdminClient<DefaultClientContext>>,
+    pub(crate) admin: Arc<AdminClient<DefaultClientContext>>,
+    /// The BFF's identity, for the short-lived consumers of the message browser and tails.
+    pub(crate) env: Arc<KafkaEnv>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +75,7 @@ impl Kafka {
             .context("creating the Kafka admin client")?;
         Ok(Self {
             admin: Arc::new(admin),
+            env: Arc::new(env.clone()),
         })
     }
 

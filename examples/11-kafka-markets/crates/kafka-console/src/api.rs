@@ -1,23 +1,32 @@
 //! The Cluster area's read API (K.2): `GET /api/...`, every route behind
 //! [`Viewer`]. Each handler combines three sources: Kafka (metadata, configs,
-//! watermarks), Prometheus (replica sizes, rates, the KRaft quorum) and the
-//! Strimzi custom resources (GitOps ownership, the cluster's version).
+//! watermarks, records, groups), Prometheus (replica sizes, rates, the KRaft
+//! quorum, lag history) and the Strimzi custom resources (GitOps ownership, the
+//! cluster's version, ACLs).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::{FromRequestParts, Path, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use ex11_common::topics::PREFIX;
+use futures_util::Stream;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::auth::{self, AuthError, TokenVerifier, User};
+use crate::browse::{self, Browse, BrowseError, BrowseQuery, Filter, TailLimits, TailQuery};
 use crate::kafka::{self, ConfigValue, Kafka, PartitionMeta};
 use crate::kube::{self, Kube};
 use crate::prom::{self, Prometheus, Sample};
+use ex11_common::groups::{GroupDescription, Member};
 
 pub struct AppState {
     pub verifier: TokenVerifier,
@@ -27,6 +36,10 @@ pub struct AppState {
     /// Namespace and name of the Strimzi `Kafka` CR (labels on its metrics).
     pub kafka_namespace: String,
     pub kafka_cluster: String,
+    /// Live tails per user (★ 3).
+    pub tails: Arc<TailLimits>,
+    /// Set on SIGTERM: open tails end, so the graceful shutdown doesn't wait for them.
+    pub shutting_down: Arc<AtomicBool>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -35,7 +48,9 @@ pub type Shared = Arc<AppState>;
 
 pub enum ApiError {
     Auth(AuthError),
+    BadRequest(String),
     NotFound(String),
+    TooMany(String),
     Upstream(anyhow::Error),
 }
 
@@ -50,7 +65,9 @@ impl IntoResponse for ApiError {
         let (status, msg) = match self {
             ApiError::Auth(AuthError::Unauthenticated(m)) => (StatusCode::UNAUTHORIZED, m),
             ApiError::Auth(AuthError::Forbidden(m)) => (StatusCode::FORBIDDEN, m),
+            ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            ApiError::TooMany(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             ApiError::Upstream(e) => {
                 tracing::warn!(error = format!("{e:#}"), "request failed");
                 (StatusCode::BAD_GATEWAY, format!("{e:#}"))
@@ -311,9 +328,10 @@ pub async fn topic(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("topic {name}")))?;
     let partitions = s.partition_views(&name, &t.partitions).await?;
-    let (configs, crs) = tokio::join!(
+    let (configs, crs, acls) = tokio::join!(
         s.kafka.topic_configs(std::slice::from_ref(&name)),
-        s.kafka_topic_crs()
+        s.kafka_topic_crs(),
+        s.acl_entries(),
     );
     let configs = configs?
         .into_iter()
@@ -327,6 +345,8 @@ pub async fn topic(
         "gitops": crs.get(&name).map(cr_ref),
         "kafka_topic": crs.get(&name),
         "metrics": s.prom.enabled(),
+        "schema": ex11_common::topics::schema_of(&name),
+        "acls": acls.into_iter().filter(|a| a.grants("topic", &name)).collect::<Vec<_>>(),
     })))
 }
 
@@ -388,6 +408,481 @@ pub async fn partition(
     ))
 }
 
+// ---------------------------------------------------------------- messages (K.2b)
+
+/// An `ex11.*` topic and its partition count, else 404.
+async fn ex11_topic(s: &AppState, name: &str) -> Result<i32, ApiError> {
+    let not_found = || ApiError::NotFound(format!("topic {name}"));
+    if !name.starts_with(PREFIX) {
+        return Err(not_found());
+    }
+    let t = s.kafka.topic(name).await?.ok_or_else(not_found)?;
+    Ok(i32::try_from(t.partitions.len()).unwrap_or(i32::MAX))
+}
+
+/// `GET /api/topics/{name}/messages`: by partition + offset, by timestamp, by
+/// key (its murmur2 partition), newest first by default; an optional bounded
+/// content filter. See [`BrowseQuery`].
+pub async fn messages(
+    _: Viewer,
+    State(s): State<Shared>,
+    Path(name): Path<String>,
+    Query(q): Query<BrowseQuery>,
+) -> ApiResult<Browse> {
+    let n = ex11_topic(&s, &name).await?;
+    let env = s.kafka.env.clone();
+    let res = tokio::task::spawn_blocking(move || browse::browse(&env, &name, n, &q))
+        .await
+        .map_err(|e| ApiError::Upstream(e.into()))?;
+    match res {
+        Ok(b) => Ok(Json(b)),
+        Err(BrowseError::BadRequest(m)) => Err(ApiError::BadRequest(m)),
+        Err(BrowseError::Upstream(e)) => Err(ApiError::Upstream(e)),
+    }
+}
+
+/// How often a tail sends what it buffered.
+const TAIL_FLUSH: Duration = Duration::from_millis(500);
+
+/// `GET /api/tail/{name}`: Server-Sent Events. `start` (partitions and
+/// start offsets), then `records` batches (`dropped` counts what the bounded
+/// buffer discarded), then `end` or `error`. The reader `assign`s partitions
+/// without a group, so a tail never moves anyone's offsets.
+pub async fn tail(
+    Viewer(user): Viewer,
+    State(s): State<Shared>,
+    Path(name): Path<String>,
+    Query(q): Query<TailQuery>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let n = ex11_topic(&s, &name).await?;
+    let partitions = match q.partition {
+        Some(p) if !(0..n).contains(&p) => {
+            return Err(ApiError::BadRequest(format!(
+                "partition {p} does not exist (0..{n})"
+            )));
+        }
+        Some(p) => vec![p],
+        None => (0..n).collect(),
+    };
+    let back = q.back.unwrap_or(0);
+    if !(0..=browse::TAIL_MAX_BACK).contains(&back) {
+        return Err(ApiError::BadRequest(format!(
+            "back must be 0..={}",
+            browse::TAIL_MAX_BACK
+        )));
+    }
+    let seconds = q.seconds.unwrap_or(browse::TAIL_MAX_SECONDS);
+    if !(1..=browse::TAIL_MAX_SECONDS).contains(&seconds) {
+        return Err(ApiError::BadRequest(format!(
+            "seconds must be 1..={}",
+            browse::TAIL_MAX_SECONDS
+        )));
+    }
+    let read_committed =
+        browse::read_committed(q.isolation.as_deref()).map_err(ApiError::BadRequest)?;
+    let guard = s.tails.acquire(&user.sub).ok_or_else(|| {
+        ApiError::TooMany(format!(
+            "at most {} live tails per user: close one first",
+            s.tails.max()
+        ))
+    })?;
+    browse::spawn_tail(
+        s.kafka.env.clone(),
+        name.clone(),
+        partitions,
+        back,
+        Filter::parse(q.filter.as_deref()),
+        read_committed,
+        guard.shared.clone(),
+    );
+    tracing::info!(user = user.username, topic = name, seconds, "tail opened");
+
+    struct Tail {
+        guard: browse::TailGuard,
+        state: Shared,
+        topic: String,
+        started: bool,
+        done: bool,
+        opened: Instant,
+        deadline: Instant,
+        tick: tokio::time::Interval,
+    }
+    let init = Tail {
+        guard,
+        state: s,
+        topic: name,
+        started: false,
+        done: false,
+        opened: Instant::now(),
+        deadline: Instant::now() + Duration::from_secs(seconds),
+        tick: tokio::time::interval(TAIL_FLUSH),
+    };
+    let stream = futures_util::stream::unfold(init, |mut t| async move {
+        if t.done {
+            return None;
+        }
+        loop {
+            t.tick.tick().await;
+            let shared = &t.guard.shared;
+            if !t.started {
+                let started = shared.started.lock().unwrap().clone();
+                match started {
+                    Some(Ok(starts)) => {
+                        t.started = true;
+                        let data = json!({
+                            "topic": t.topic,
+                            "partitions": starts.iter().map(|(p, o)| json!({"partition": p, "start": o})).collect::<Vec<_>>(),
+                            "buffer": browse::TAIL_BUFFER,
+                            "seconds": t.deadline.saturating_duration_since(t.opened).as_secs(),
+                        });
+                        return Some((Ok(sse("start", &data)), t));
+                    }
+                    Some(Err(e)) => {
+                        t.done = true;
+                        return Some((Ok(sse("error", &json!({ "error": e }))), t));
+                    }
+                    None if t.opened.elapsed() > Duration::from_secs(30) => {
+                        t.done = true;
+                        let data =
+                            json!({ "error": "the tail's consumer did not start within 30 s" });
+                        return Some((Ok(sse("error", &data)), t));
+                    }
+                    None => continue,
+                }
+            }
+            // The deadline first: a busy topic has records at every flush.
+            let reason = if t.state.shutting_down.load(Ordering::Relaxed) {
+                Some("the console is restarting")
+            } else if Instant::now() >= t.deadline {
+                Some("time limit reached")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                t.done = true;
+                let data = json!({
+                    "reason": reason,
+                    "received": shared.received.load(Ordering::Relaxed),
+                    "dropped": shared.dropped.load(Ordering::Relaxed),
+                });
+                return Some((Ok(sse("end", &data)), t));
+            }
+            let records = shared.drain();
+            if !records.is_empty() {
+                let data = json!({
+                    "records": records,
+                    "received": shared.received.load(Ordering::Relaxed),
+                    "dropped": shared.dropped.load(Ordering::Relaxed),
+                });
+                return Some((Ok(sse("records", &data)), t));
+            }
+        }
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+fn sse(event: &str, data: &Value) -> Event {
+    Event::default().event(event).data(data.to_string())
+}
+
+// ---------------------------------------------------------------- consumer groups (K.2b)
+
+#[derive(Serialize)]
+pub struct GroupSummary {
+    id: String,
+    state: String,
+    protocol: String,
+    simple: bool,
+    members: usize,
+    assignor: String,
+    coordinator: Option<i32>,
+    /// Topics in the members' assignments.
+    topics: Vec<String>,
+    /// Total lag, from Kafka Exporter (refreshed at the scrape interval).
+    lag: Option<f64>,
+    error: Option<String>,
+}
+
+pub async fn groups(_: Viewer, State(s): State<Shared>) -> ApiResult<Vec<GroupSummary>> {
+    let listing = s.kafka.list_groups().await?;
+    let ids: Vec<String> = listing.iter().map(|g| g.id.clone()).collect();
+    let sel = s.metric_selector(r#",consumergroup=~"ex11\\..*""#);
+    let (descs, lag) = tokio::join!(
+        s.kafka.describe_groups(ids),
+        s.prom.query_or_empty(format!(
+            "sum by (consumergroup) (kafka_consumergroup_lag{{{sel}}})"
+        )),
+    );
+    let descs: HashMap<String, GroupDescription> =
+        descs?.into_iter().map(|d| (d.id.clone(), d)).collect();
+    let lag: HashMap<&str, f64> = lag
+        .iter()
+        .map(|x| (x.label("consumergroup"), x.value))
+        .collect();
+    Ok(Json(
+        listing
+            .into_iter()
+            .map(|g| {
+                let d = descs.get(&g.id);
+                let topics: BTreeSet<String> = d
+                    .iter()
+                    .flat_map(|d| &d.members)
+                    .flat_map(|m| &m.assignment)
+                    .map(|tp| tp.topic.clone())
+                    .collect();
+                GroupSummary {
+                    lag: lag.get(g.id.as_str()).copied(),
+                    state: d.map_or(g.state.clone(), |d| d.state.clone()),
+                    protocol: g.protocol.clone(),
+                    simple: g.simple,
+                    members: d.map_or(0, |d| d.members.len()),
+                    assignor: d.map(|d| d.assignor.clone()).unwrap_or_default(),
+                    coordinator: d.and_then(|d| d.coordinator),
+                    topics: topics.into_iter().collect(),
+                    error: d.and_then(|d| d.error.clone()),
+                    id: g.id,
+                }
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+pub struct GroupPartition {
+    topic: String,
+    partition: i32,
+    /// None: assigned, but nothing committed yet.
+    committed: Option<i64>,
+    log_end: Option<i64>,
+    /// log end − committed.
+    lag: Option<i64>,
+    /// The member the partition is assigned to (none while the group is empty).
+    member_id: Option<String>,
+    client_id: Option<String>,
+    host: Option<String>,
+}
+
+const LAG_WINDOW: Duration = Duration::from_secs(30 * 60);
+const LAG_STEP: Duration = Duration::from_secs(30);
+
+pub async fn group(_: Viewer, State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Value> {
+    let not_found = || ApiError::NotFound(format!("group {id}"));
+    if !id.starts_with(PREFIX) {
+        return Err(not_found());
+    }
+    let (desc, committed, acls) = tokio::join!(
+        s.kafka.describe_groups(vec![id.clone()]),
+        s.kafka.committed(&id),
+        s.acl_entries(),
+    );
+    let desc = desc?.into_iter().next().ok_or_else(not_found)?;
+    let committed = committed?;
+    let missing = desc.error.is_some() || desc.state.eq_ignore_ascii_case("dead");
+    if missing && committed.is_empty() {
+        return Err(not_found());
+    }
+    // Assigned or committed partitions, with their owner.
+    let mut owner: BTreeMap<(String, i32), &Member> = BTreeMap::new();
+    for m in &desc.members {
+        for tp in &m.assignment {
+            owner.insert((tp.topic.clone(), tp.partition), m);
+        }
+    }
+    let mut keys: BTreeSet<(String, i32)> = owner.keys().cloned().collect();
+    let commits: HashMap<(String, i32), i64> = committed
+        .iter()
+        .map(|c| ((c.topic.clone(), c.partition), c.offset))
+        .collect();
+    keys.extend(commits.keys().cloned());
+    let mut by_topic: BTreeMap<String, Vec<i32>> = BTreeMap::new();
+    for (t, p) in &keys {
+        by_topic.entry(t.clone()).or_default().push(*p);
+    }
+    let mut ends: HashMap<(String, i32), i64> = HashMap::new();
+    for (t, parts) in by_topic {
+        if !t.starts_with(PREFIX) {
+            continue;
+        }
+        match s.kafka.watermarks(&t, parts).await {
+            Ok(marks) => ends.extend(marks.into_iter().map(|(p, _, hi)| ((t.clone(), p), hi))),
+            Err(e) => tracing::warn!(topic = t, error = format!("{e:#}"), "group watermarks"),
+        }
+    }
+    let partitions: Vec<GroupPartition> = keys
+        .into_iter()
+        .map(|k| {
+            let committed = commits.get(&k).copied().filter(|o| *o >= 0);
+            let log_end = ends.get(&k).copied();
+            let m = owner.get(&k);
+            GroupPartition {
+                lag: committed.zip(log_end).map(|(c, e)| (e - c).max(0)),
+                member_id: m.map(|m| m.member_id.clone()),
+                client_id: m.map(|m| m.client_id.clone()),
+                host: m.map(|m| m.host.clone()),
+                topic: k.0,
+                partition: k.1,
+                committed,
+                log_end,
+            }
+        })
+        .collect();
+    let total_lag: i64 = partitions.iter().filter_map(|p| p.lag).sum();
+
+    let sel = s.metric_selector(&format!(",consumergroup={}", prom::quote(&id)));
+    let total_q = format!("sum(kafka_consumergroup_lag{{{sel}}})");
+    let partition_q = format!("sum by (topic, partition) (kafka_consumergroup_lag{{{sel}}})");
+    let (total, per_partition) = tokio::join!(
+        s.prom.query_range(&total_q, LAG_WINDOW, LAG_STEP),
+        s.prom.query_range(&partition_q, LAG_WINDOW, LAG_STEP),
+    );
+    let total = total.unwrap_or_else(|e| {
+        tracing::warn!(error = format!("{e:#}"), "lag history");
+        vec![]
+    });
+    let per_partition = per_partition.unwrap_or_default();
+    Ok(Json(json!({
+        "group": desc,
+        "partitions": partitions,
+        "total_lag": total_lag,
+        "history": {
+            "window_seconds": LAG_WINDOW.as_secs(),
+            "step_seconds": LAG_STEP.as_secs(),
+            "total": total.first().map(|s| s.points.clone()).unwrap_or_default(),
+            "partitions": per_partition.iter().map(|x| json!({
+                "topic": x.label("topic"),
+                "partition": x.label("partition").parse::<i32>().ok(),
+                "points": x.points,
+            })).collect::<Vec<_>>(),
+        },
+        "metrics": s.prom.enabled(),
+        "acls": acls.into_iter().filter(|a| a.grants("group", &id)).collect::<Vec<_>>(),
+    })))
+}
+
+// ---------------------------------------------------------------- schemas, ACLs (K.2b)
+
+/// `GET /api/schemas/{name}`: a JSON Schema from Git, as compiled into the
+/// components (the same text they validate with).
+pub async fn schema(_: Viewer, Path(name): Path<String>) -> ApiResult<Value> {
+    let s = ex11_common::schemas::SCHEMAS
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| ApiError::NotFound(format!("schema {name}")))?;
+    let source: Value = serde_json::from_str(s.source)
+        .map_err(|e| ApiError::Upstream(anyhow::anyhow!("{name}.json: {e}")))?;
+    Ok(Json(json!({
+        "name": s.name,
+        "url": format!("{}/{}.json", ex11_common::cloudevents::SCHEMA_BASE, s.name),
+        "schema": source,
+    })))
+}
+
+/// One ACL rule of a `KafkaUser` (Strimzi `simple` authorization).
+#[derive(Debug, Clone, Serialize)]
+pub struct AclEntry {
+    user: String,
+    resource_type: String,
+    name: String,
+    /// `literal` or `prefix`.
+    pattern: String,
+    operations: Vec<String>,
+    host: String,
+    /// `allow` or `deny`.
+    effect: String,
+}
+
+impl AclEntry {
+    /// Does this rule apply to resource `name` of type `kind` (Kafka's matching)?
+    pub fn grants(&self, kind: &str, name: &str) -> bool {
+        self.resource_type == kind
+            && match self.pattern.as_str() {
+                "prefix" => name.starts_with(&self.name),
+                _ => self.name == name || self.name == "*",
+            }
+    }
+
+    /// Rules on `ex11.*` resources (or wildcards that cover them) and cluster rules.
+    fn about_ex11(&self) -> bool {
+        self.resource_type == "cluster"
+            || self.name.starts_with(PREFIX)
+            || (self.pattern == "literal" && self.name == "*")
+            || (self.pattern == "prefix" && PREFIX.starts_with(&self.name))
+    }
+}
+
+fn acl_entries_of(cr: &Value) -> Vec<AclEntry> {
+    let user = cr
+        .pointer("/metadata/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let text = |v: &Value, p: &str, default: &str| {
+        v.pointer(p)
+            .and_then(Value::as_str)
+            .unwrap_or(default)
+            .to_owned()
+    };
+    cr.pointer("/spec/authorization/acls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            let mut operations: Vec<String> = a
+                .get("operations")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            if let Some(op) = a.get("operation").and_then(Value::as_str) {
+                operations.push(op.to_owned());
+            }
+            AclEntry {
+                user: user.to_owned(),
+                resource_type: text(a, "/resource/type", ""),
+                name: text(a, "/resource/name", ""),
+                pattern: text(a, "/resource/patternType", "literal"),
+                operations,
+                host: text(a, "/host", "*"),
+                effect: text(a, "/type", "allow"),
+            }
+        })
+        .collect()
+}
+
+/// `GET /api/acls`: the users with rules on `ex11.*`, and the cluster's super
+/// users (who bypass ACLs).
+pub async fn acls(_: Viewer, State(s): State<Shared>) -> ApiResult<Value> {
+    let path = format!(
+        "/apis/kafka.strimzi.io/v1/namespaces/{}/kafkas/{}",
+        s.kafka_namespace, s.kafka_cluster
+    );
+    let (users, kafka_cr) = tokio::join!(s.kafka_users(), s.kube.get(&path));
+    let super_users = kafka_cr
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = format!("{e:#}"), "reading the Kafka CR");
+            None
+        })
+        .and_then(|cr| cr.pointer("/spec/kafka/authorization/superUsers").cloned())
+        .unwrap_or(Value::Array(vec![]));
+    let users: Vec<Value> = users
+        .iter()
+        .filter_map(|cr| {
+            let entries: Vec<AclEntry> = acl_entries_of(cr).into_iter().filter(AclEntry::about_ex11).collect();
+            entries.iter().any(|e| e.resource_type != "cluster").then(|| {
+                json!({
+                    "name": cr.pointer("/metadata/name"),
+                    "ready": cr.pointer("/status/conditions").and_then(Value::as_array).is_some_and(|c| {
+                        c.iter().any(|c| c.get("type") == Some(&json!("Ready")) && c.get("status") == Some(&json!("True")))
+                    }),
+                    "acls": entries,
+                })
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "super_users": super_users, "users": users })))
+}
+
 // ---------------------------------------------------------------- helpers
 
 impl AppState {
@@ -443,6 +938,26 @@ impl AppState {
                 }
             })
             .collect())
+    }
+
+    async fn kafka_users(&self) -> Vec<Value> {
+        let path = format!(
+            "/apis/kafka.strimzi.io/v1/namespaces/{}/kafkausers?labelSelector=strimzi.io/cluster%3D{}",
+            self.kafka_namespace, self.kafka_cluster
+        );
+        self.kube.list(&path).await.unwrap_or_else(|e| {
+            tracing::warn!(error = format!("{e:#}"), "listing KafkaUsers");
+            vec![]
+        })
+    }
+
+    /// Every ACL rule of every `KafkaUser` of the cluster.
+    async fn acl_entries(&self) -> Vec<AclEntry> {
+        self.kafka_users()
+            .await
+            .iter()
+            .flat_map(acl_entries_of)
+            .collect()
     }
 
     /// `KafkaTopic` CRs of `ex11.*` topics in the cluster's namespace, by topic name.
