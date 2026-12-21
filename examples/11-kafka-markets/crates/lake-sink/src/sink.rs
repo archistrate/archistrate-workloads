@@ -312,9 +312,13 @@ fn build(
     c.set("group.instance.id", instance)
         .set("group.protocol", k.group_protocol.as_str())
         .set("statistics.interval.ms", "5000")
-        // librdkafka prefetches up to 64 MiB per consumer by default.
-        .set("queued.max.messages.kbytes", "8192")
-        .set("fetch.max.bytes", "4194304");
+        // librdkafka prefetches up to 64 MiB per consumer by default, and its bound counts
+        // payload bytes and messages, not the buffers behind them: keep both and the fetches
+        // small, next to the open batches, in 256 Mi (the auditor was OOMKilled at 4 MiB).
+        .set("queued.max.messages.kbytes", "2048")
+        .set("queued.min.messages", "5000")
+        .set("fetch.max.bytes", "1048576")
+        .set("max.partition.fetch.bytes", "262144");
     let protocol = match k.group_protocol {
         GroupProtocol::Classic => {
             c.set("partition.assignment.strategy", k.assignor.as_str())

@@ -586,6 +586,12 @@ status.
   a view reset would otherwise fill the histogram with minutes.
 * **A view reset is a spec field.** The Lab's button writes the time into `reset_view`; a new value rebuilds the view.
   It is idempotent, so a restart applying it again is harmless.
+* **Its catch-up was OOMKilled at 128 Mi.** Replaying a busy simulated day (verify's `burst` preset, then a view
+  reset) on 15 partitions held ~87 MB with `queued.max.messages.kbytes` 4096 and crossed the limit on the cluster,
+  then crash-looped, because every start replays the day again. librdkafka bounds its prefetch by payload bytes and
+  message count, not by the buffers behind them, so the auditor now also caps `queued.min.messages` (2,000) and
+  fetches small (`max.partition.fetch.bytes` 128 KiB, `fetch.max.bytes` 1 MiB, the floor `message.max.bytes`
+  allows): the same 740k-record replay peaks at 42 MB, at about 8k records/s. lake-sink got the same treatment.
 
 ### 7.3 Spark Structured Streaming (PySpark, K.5)
 

@@ -242,9 +242,13 @@ fn consume(
     let c: Reader = env
         .consumer(None, true)?
         .set("statistics.interval.ms", "5000")
-        // librdkafka prefetches up to 64 MiB per consumer by default; the pod has 128 Mi.
-        .set("queued.max.messages.kbytes", "4096")
-        .set("fetch.max.bytes", "2097152")
+        // Catch-up memory (a replay of the whole simulated day on 15 partitions) must fit the
+        // pod's 128 Mi: librdkafka's prefetch is bounded by the payload bytes and the message
+        // count it queues, so both are small, and so are the fetches (K.4a: OOMKilled at 4 MiB).
+        .set("queued.max.messages.kbytes", "1024")
+        .set("queued.min.messages", "2000")
+        .set("fetch.max.bytes", "1048576")
+        .set("max.partition.fetch.bytes", "131072")
         .create_with_context(Ctx {
             shared: shared.clone(),
         })
