@@ -273,16 +273,16 @@ impl FromRequestParts<Shared> for Caller {
 }
 
 /// What a successful action reports: the audit's before/after, and the response.
-struct Done {
-    before: Option<Value>,
-    after: Option<Value>,
-    body: Value,
+pub(crate) struct Done {
+    pub(crate) before: Option<Value>,
+    pub(crate) after: Option<Value>,
+    pub(crate) body: Value,
 }
 
 /// Run `action` for an admin, refuse it for anyone else, and write one audit
 /// record either way. An action that succeeded but couldn't be audited answers
 /// 502, saying it was applied.
-async fn audited(
+pub(crate) async fn audited(
     s: &AppState,
     user: &User,
     action: Action,

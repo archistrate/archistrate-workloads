@@ -15,6 +15,8 @@ base64 = "0.22"
 chrono.workspace = true
 ex11-common.workspace = true
 futures-util = { version = "0.3", default-features = false }
+# The Lab area resolves market-sim's spec with its own Git defaults and rules.
+market-sim = { path = "../market-sim" }
 # Linked against the same vendored, static OpenSSL as librdkafka (workloads ADR 0003).
 openssl = "0.10"
 rdkafka.workspace = true

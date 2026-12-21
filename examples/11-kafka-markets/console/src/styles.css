@@ -52,3 +52,11 @@ button.danger:enabled { background: #a4161a; color: #fff; border: 1px solid #7d1
 .outcome { margin: 0.4rem 0 0.8rem; font-size: 0.9rem; }
 .outcome.ok { color: #1b4332; }
 textarea { font-size: 0.85rem; }
+table.lab td { vertical-align: middle; }
+table.lab tr.edited { background: #fffbe6; }
+td.pending { color: #7a5b00; }
+button.link { border: none; background: none; color: var(--accent); cursor: pointer; padding: 0 0.3rem; }
+div.toolbar { margin: 0.8rem 0 1rem; }
+div.toolbar h3 { font-size: 1rem; margin: 1rem 0 0.3rem; }
+div.preset { margin: 0.3rem 0; }
+span.confirm { display: inline-flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }

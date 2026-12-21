@@ -7,9 +7,23 @@
 //! `<component>/<instance>/day` (the day record a restart replays from) and
 //! `<component>/run/<run-id>` (run progress).
 
+use rdkafka::message::Headers;
 use serde::{Deserialize, Serialize};
 
 use crate::kafka::Acks;
+
+/// A tombstone on a spec key resets the component to its Git defaults. It has no
+/// value to carry `generation`, so the writer puts it in this header (decimal),
+/// and the reset is reported like any other generation (K.3b).
+pub const GENERATION_HEADER: &str = "ex11_generation";
+
+/// The generation in a record's [`GENERATION_HEADER`], if any.
+pub fn header_generation<H: Headers>(headers: Option<&H>) -> Option<u64> {
+    headers?
+        .iter()
+        .find(|h| h.key == GENERATION_HEADER)
+        .and_then(|h| std::str::from_utf8(h.value?).ok()?.parse().ok())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

@@ -37,9 +37,15 @@
                     "description": "murmur2_random = Java's default partitioner; sector = partition by sector."},
     "key_mode": {"enum": ["security_id", "none"], "title": "Key",
                  "description": "none = null keys (the sticky partitioner spreads one security over every partition)."},
+    "acks_needs_delivery": {
+      "$comment": "acks 0 or 1 turns idempotence off, so the delivery mode must say so: the default (idempotent) would make market-sim reject the record.",
+      "if": {"required": ["acks"], "properties": {"acks": {"enum": ["0", "1"]}}},
+      "then": {"required": ["delivery"], "properties": {"delivery": {"enum": ["at-most-once", "at-least-once"]}}}
+    },
     "market_sim_spec": {
       "type": "object",
       "additionalProperties": false,
+      "$ref": "#/$defs/acks_needs_delivery",
       "properties": {
         "running": {"type": "boolean", "title": "Running", "description": "Produce the continuous stream."},
         "universe": {"$ref": "#/$defs/universe"},
@@ -75,6 +81,7 @@
     "market_sim_run": {
       "type": "object",
       "additionalProperties": false,
+      "$ref": "#/$defs/acks_needs_delivery",
       "required": ["count", "target"],
       "properties": {
         "count": {"type": "integer", "minimum": 1, "maximum": 10000000, "title": "Events"},

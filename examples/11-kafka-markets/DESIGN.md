@@ -451,6 +451,32 @@ status.
 * **Each component adds its own panel in the step that builds it** (K.4, K.5). K.3 builds the page, the producer
   panel and the framework: the schema-driven form, spec/status, audit and presets.
 
+**The Lab area (K.3b, found in the build).**
+* **A reset had no generation, and `market-sim` ignored it while running.** A tombstone has no value to carry
+  `generation`, and `market-sim` only applied a tombstone at start. Now the writer (the BFF, `ex11-lab control
+  --delete`) puts the generation in an `ex11_generation` header, and `market-sim` treats a tombstone as an empty spec
+  (every field the Git default) at that generation, live. It also no longer skips a record whose generation equals
+  the one it holds: a header-less tombstone after `deploy.sh`'s generation 0 would have been ignored.
+* **Generations keep increasing after compaction.** A tombstone is dropped `delete.retention.ms` (1 day) after its
+  segment is cleaned, and with it the key's last generation. The BFF writes the next generation above both the
+  key's record and every `observed_generation` the component's instances report.
+* **The schema accepted specs `market-sim` rejects.** `acks` 0 or 1 turns idempotence off, but the default delivery
+  mode is idempotent, so `{"acks": "1"}` validated and then left the generator on its old spec with an error.
+  `control.v1.json` now requires a non-idempotent `delivery` next to `acks` 0/1, and the BFF also resolves every
+  change with `market-sim`'s own `Knobs::apply` (the crate is a library), so the form, the BFF and the component
+  agree.
+* **`effective` showed the requested universe.** `market-sim` reported its requested knobs as `effective`, so a
+  universe change looked applied while the market still ran the old names until the next day. `effective` now has
+  the running day's `universe` and `seed`; the requested ones stay in `pending` until the day turns.
+* **Typed confirmation**, beyond the list above: `seed` (restarts the market at `start_date`) and `key_mode` (null
+  keys spread a security over every partition, like a `partitioner` change). A preset or reset needs it when it
+  changes one of them.
+* **API.** `GET /api/lab` (spec, the spec resolved against the Git defaults, every instance's status with its
+  heartbeat age, presets, and the platform's read-only switches), `PATCH /api/lab/{component}` (a merge patch: `null`
+  removes an override), `POST /api/lab/{component}/presets/{name}`, `DELETE /api/lab/{component}` (the tombstone).
+  Audit actions `lab-update`, `lab-preset`, `lab-reset` on target `lab/<component>`. The BFF answers 503 to a change
+  until it has read the control topic to its end, so a generation is never computed from a partial view.
+
 ## 6. Control plane (D55)
 
 * `ex11.lab.control.v1` (compacted) holds the **spec**: key = component (`market-sim`, `lake-sink`, `auditor`,
@@ -458,7 +484,7 @@ status.
   component's own fields (the §5.1 panels list them all; for `market-sim`: `universe`, `speed`, `rate`, `seed`,
   `delivery`, `acks`, `linger_ms`, `skew`, `late_pct`, `ooo_pct`, `poison_pct`, `partitioner`). `control.v1.json`
   is one schema with a sub-schema per component, shared by the Lab form, the BFF and the components. A tombstone
-  means "use the Git defaults". `universe` takes effect at the next simulated day; the state record shows both the
+  means "use the Git defaults"; its generation rides in the `ex11_generation` header (K.3b). `universe` takes effect at the next simulated day; the state record shows both the
   requested and the effective value.
 * `ex11.lab.state.v1` (compacted) holds the **status**: key = `<component>/<instance>`, value = `state.v1`
   (`observed_generation`, `phase`, the applied settings, rates, the last checkpoint, a heartbeat). The console shows

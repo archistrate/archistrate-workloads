@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use ex11_common::control::{
     ControlKind, ControlRecord, DayState, MarketSimSpec, RunSpec, RunState, StateBody, StateRecord,
-    Status, keys,
+    Status, header_generation, keys,
 };
 use ex11_common::kafka::KafkaEnv;
 use ex11_common::{schemas, topics};
@@ -26,7 +26,7 @@ pub const COMPONENT: &str = "market-sim";
 /// The latest control records for `market-sim`.
 #[derive(Debug, Clone, Default)]
 pub struct ControlView {
-    /// (generation, spec) of key `market-sim`.
+    /// (generation, spec) of key `market-sim`; a tombstone is an empty spec (the Git defaults).
     pub spec: Option<(u64, MarketSimSpec)>,
     /// The last record that failed validation (it is ignored).
     pub error: Option<String>,
@@ -57,6 +57,7 @@ fn apply(
     view: &mut ControlView,
     key: &str,
     payload: Option<&[u8]>,
+    tombstone_generation: Option<u64>,
     validator: &schemas::Validator,
 ) {
     let run_id = keys::run_id(COMPONENT, key).map(str::to_owned);
@@ -68,7 +69,11 @@ fn apply(
             Some(id) => {
                 view.runs.remove(&id);
             }
-            None => view.spec = None,
+            // A reset (K.3b): every field back to the Git default, at the header's generation.
+            None => {
+                view.spec = Some((tombstone_generation.unwrap_or(0), MarketSimSpec::default()));
+                view.error = None;
+            }
         }
         return;
     };
@@ -130,6 +135,7 @@ pub async fn control_reader(env: &KafkaEnv) -> Result<watch::Receiver<Arc<Contro
                 &mut view,
                 &String::from_utf8_lossy(m.key().unwrap_or_default()),
                 m.payload(),
+                header_generation(m.headers()),
                 &validator,
             );
             if m.offset() + 1 >= high {
@@ -147,6 +153,7 @@ pub async fn control_reader(env: &KafkaEnv) -> Result<watch::Receiver<Arc<Contro
                         &mut view,
                         &String::from_utf8_lossy(m.key().unwrap_or_default()),
                         m.payload(),
+                        header_generation(m.headers()),
                         &validator,
                     );
                     if tx.send(Arc::new(view.clone())).is_err() {
