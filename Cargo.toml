@@ -16,10 +16,20 @@ repository = "https://github.com/archistrate/archistrate-workloads"
 [workspace.dependencies]
 ex11-common = { path = "examples/11-kafka-markets/crates/ex11-common" }
 anyhow = "1"
+# lake-sink writes Parquet from Arrow arrays; the console only reads it (no arrow).
+arrow-array = { version = "60", default-features = false }
+arrow-schema = { version = "60", default-features = false }
+# S3 (RustFS on kind) through the SDK's default chain = STS web identity
+# (examples/11-kafka-markets DESIGN §7.1); rustls + aws-lc, the SDK's default TLS.
+aws-config = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client"] }
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "default-https-client"] }
+aws-smithy-http-client = { version = "1", features = ["rustls-aws-lc"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 jsonschema = { version = "0.67", default-features = false }
+parquet = { version = "60", default-features = false, features = ["zstd"] }
 rand = { version = "0.10", default-features = false }
 rand_chacha = { version = "0.10", default-features = false }
 rand_distr = { version = "0.6", default-features = false, features = ["std_math"] }

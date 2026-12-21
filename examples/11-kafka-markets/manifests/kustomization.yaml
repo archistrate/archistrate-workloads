@@ -11,6 +11,9 @@ labels:
 resources:
   - kafka-ca.yaml
   - market-sim.yaml
+  - lake-sink.yaml
+  - market-auditor.yaml
+  - pod-monitors.yaml
   - kafka-console.yaml
   - oauth2-proxy.yaml
   - httproute.yaml

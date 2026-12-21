@@ -1,0 +1,18 @@
+# Prometheus scrapes the lab's consumers (lake-sink, market-auditor): every pod
+# labelled ex11.lab/metrics=true, port http, /metrics. kind's Prometheus selects
+# PodMonitors in every namespace that carry release: kube-prometheus-stack.
+# network-policies.yaml admits the monitoring namespace on that port.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: ex11-lab
+  labels:
+    release: kube-prometheus-stack
+spec:
+  selector:
+    matchLabels:
+      ex11.lab/metrics: "true"
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

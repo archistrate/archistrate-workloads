@@ -14,6 +14,7 @@
 #                                          (the web-identity token's `sub`)
 #   ex_rustfs_delete <bucket> <sa...>      remove the bucket (with its objects) and policies
 #   ex_rustfs_leftovers <bucket> <sa...>   one line per bucket or policy still present
+#   ex_rustfs_ls <bucket> <prefix>         the objects under <prefix>, one per line (as root)
 #
 #   EX_RUSTFS_NAMESPACE  rustfs    EX_RUSTFS_IMAGE  ghcr.io/archistrate/images/rc:v0.1.38
 # ---------------------------------------------------------------------------
@@ -145,4 +146,8 @@ ex_rustfs_leftovers() {
     script+="rc admin policy info root '$(_ex_rustfs_policy_name "$sa")' >/dev/null 2>&1 && echo 'rustfs policy $(_ex_rustfs_policy_name "$sa")' || true"$'\n'
   done
   _ex_rustfs_run "$script" || echo "rustfs: leftover query failed"
+}
+
+ex_rustfs_ls() {
+  _ex_rustfs_run "rc ls --recursive root/$1/$2"
 }

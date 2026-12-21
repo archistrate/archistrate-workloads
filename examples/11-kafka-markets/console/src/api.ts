@@ -338,6 +338,29 @@ export interface LabInstance {
   totals?: Record<string, number>;
   pending?: Record<string, unknown>;
   message?: string;
+  consumer?: ConsumerStatus;
+}
+
+// Consumers' status (K.4a): ex11-common ConsumerStatus.
+export interface ConsumerPartition {
+  topic: string;
+  partition: number;
+  position?: number;
+  committed?: number;
+  high?: number;
+  lag?: number;
+  batch_first?: number;
+  batch_records?: number;
+}
+
+export interface ConsumerStatus {
+  group?: string;
+  protocol: string;
+  paused: boolean;
+  backpressure?: boolean;
+  lag: number;
+  partitions: ConsumerPartition[];
+  totals?: Record<string, number>;
 }
 
 export interface LabComponent {
@@ -365,6 +388,7 @@ export interface LabView {
     kafka_exporter: { configured: boolean | null; series: number };
     metrics_reporter: { type: string | null; brokers_reporting: number };
     prometheus: boolean;
+    scrapes: { pod: string; up: boolean }[];
   };
 }
 
@@ -377,6 +401,91 @@ export interface LabChange {
   desired: Record<string, unknown>;
   disruptive: string[];
   pending_until_next_day: string[];
+}
+
+// ---- the lake and the auditor (K.4a, crates/kafka-console/src/lake.rs)
+
+export interface LakeObject {
+  key: string;
+  size: number | null;
+  last_modified: string | null;
+  partition: number | null;
+  first: number | null;
+  last: number | null;
+}
+
+export interface LakeListing {
+  bucket: string;
+  prefix: string;
+  prefixes: string[];
+  objects: LakeObject[];
+  next_token: string | null;
+}
+
+export interface OffsetRange {
+  first: number;
+  last: number;
+}
+
+export interface LakePartition {
+  partition: number;
+  batches: number;
+  objects: number;
+  bytes: number;
+  first: number | null;
+  last: number | null;
+  gaps: OffsetRange[];
+  overlaps: [OffsetRange, OffsetRange][];
+  committed: number | null;
+  committed_not_in_lake: number;
+  log_start: number;
+  log_end: number;
+}
+
+export interface LakeCoverage {
+  bucket: string;
+  topic: string;
+  group: string;
+  objects: number;
+  bytes: number;
+  truncated: boolean;
+  clean: boolean;
+  partitions: LakePartition[];
+}
+
+export interface ParquetPreview {
+  key: string;
+  size: number;
+  last_modified: string | null;
+  name: { topic: string; sim_date: string; hour: number; partition: number; first: number; last: number } | null;
+  rows: number;
+  row_groups: number;
+  created_by: string | null;
+  compression: string | null;
+  columns: { name: string; physical: string; logical: string | null }[];
+  metadata: Record<string, string | null>;
+  preview: Record<string, unknown>[];
+}
+
+export interface AuditTopic {
+  records: number;
+  keys: number;
+  gaps: number;
+  missing: number;
+  duplicates: number;
+  reordered: number;
+  baseline_keys: number;
+  poison: number;
+  bar_violations: number;
+  latency: { count: number; p50_s: number | null; p99_s: number | null; mean_s: number | null };
+}
+
+export interface AuditReport {
+  clean: boolean;
+  running: boolean;
+  view: { since: string; sim_date: string | null; day_start: string | null; partitions: number; from_day_start: number };
+  topics: Record<string, AuditTopic>;
+  recent: { kind: string; topic: string; partition: number; offset: number; key: string; detail: string }[];
 }
 
 export class ApiError extends Error {

@@ -24,6 +24,16 @@
 # preset and resets to the Git defaults (a tombstone); the settings survive a
 # restart of market-sim and of the BFF; the BFF refuses viewers and specs outside
 # control.v1.json; every Lab change is audited. The deploy's spec is restored.
+# K.4a (lake-sink, market-auditor, the lake): both consumers report spec and
+# status in the Lab and are scraped by Prometheus; with a batch per 20 s of record
+# time (a typed confirmation) Parquet lands for every partition of trades, in
+# RustFS (listed as root) and in the console (coverage without gaps or overlaps,
+# a Parquet preview with DECIMAL prices); lake-sink killed mid-batch (kill -9)
+# replays from its committed offsets with no gap, no overlapping object and
+# nothing committed outside the lake, and the auditor stays clean; pausing the
+# sink grows its group lag with the commits frozen, resuming drains it; the
+# auditor pauses, resumes and rebuilds its view from the start of the simulated
+# day; the BFF refuses viewers; every change is audited; both reset to Git defaults.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -54,6 +64,9 @@ tracked() { # <group> <kind> <resource> <name>
 }
 runtime_tracked() {
   tracked apps StatefulSet statefulsets market-sim \
+    && tracked apps StatefulSet statefulsets lake-sink \
+    && tracked apps StatefulSet statefulsets market-auditor \
+    && tracked monitoring.coreos.com PodMonitor podmonitors ex11-lab \
     && tracked apps Deployment deployments kafka-console \
     && tracked apps Deployment deployments kafka-console-oauth2-proxy \
     && tracked gateway.networking.k8s.io HTTPRoute httproutes kafka-lab \
@@ -69,6 +82,12 @@ console_ready() {
 }
 market_sim_ready() {
   [[ "$(kubectl -n "$EX_NAMESPACE" get statefulset market-sim -o jsonpath='{.status.readyReplicas}')" == 1 ]]
+}
+consumers_ready() {
+  local s
+  for s in lake-sink market-auditor; do
+    [[ "$(kubectl -n "$EX_NAMESPACE" get statefulset "$s" -o jsonpath='{.status.readyReplicas}')" == 1 ]] || return 1
+  done
 }
 ca_copied() {
   [[ -n "$(kubectl -n "$EX_NAMESPACE" get secret kafka-cluster-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null)" ]]
@@ -91,12 +110,13 @@ T=ex11.markets.trades.v1
 Q=ex11.markets.quotes.v1
 ex_log "Positive checks"
 check "Application $EX_APP is Synced/Healthy in project $EX_ARGOCD_PROJECT" app_synced
-check "StatefulSet, Deployments, HTTPRoute, ServiceAccount, ExternalSecret and NetworkPolicy are tracked by $EX_APP" runtime_tracked
+check "StatefulSets, Deployments, HTTPRoute, ServiceAccount, ExternalSecret, NetworkPolicy and PodMonitor are tracked by $EX_APP" runtime_tracked
 check "market-sim-0 is ready" market_sim_ready
+check "lake-sink-0 and market-auditor-0 are ready" consumers_ready
 check "kafka-console and its oauth2-proxy are ready" console_ready
 check "the Strimzi cluster CA was copied into $EX_NAMESPACE by ESO" ca_copied
 check "10 KafkaTopics are Ready" crs_ready kafkatopics 10
-check "4 KafkaUsers are Ready" crs_ready kafkausers 4
+check "5 KafkaUsers are Ready" crs_ready kafkausers 5
 check "RustFS bucket $BUCKET and the ${#RUSTFS_SAS[@]} ServiceAccount policies exist" rustfs_present
 check "the schema fixtures pass and fail as labelled" quiet_lab lab schemas
 check "offsets advance on every partition of $T and $Q (as $(client_id lab))" \
@@ -606,6 +626,226 @@ check "admin: preset burst applies live (rate 2000); small-fast without the conf
 check "admin: reset to the Git defaults (a tombstone; refused without the confirmation first): nothing pending" lab_resets
 check "admin: the deploy's spec is restored" lab_restores
 check "every Lab change of this run is in $AUDIT (lab-update, lab-preset, lab-reset ok; the refusals denied or error)" lab_audited
+
+ex_log "Console (K.4a): lake-sink, market-auditor and the lake"
+LAKE_T0=$(( $(date +%s) * 1000 ))
+SINK_PATH=/lab/lake-sink
+AUD_PATH=/lab/auditor
+comp() { api viewer /lab '.components[] | select(.name == "'"$1"'")'; } # a component's spec, desired and status
+comp_until() { # <component> <seconds> <jq predicate on comp>
+  local deadline=$((SECONDS + $2)) m=""
+  while (( SECONDS < deadline )); do
+    m="$(comp "$1" 2>/dev/null)" && jq -e "$3" <<<"$m" >/dev/null && {
+      printf '    %s: generation %s, %s\n' "$1" "$(jq -c .generation <<<"$m")" "$(jq -c '.instances[0] | {phase,
+        observed_generation, in_sync, age_s, lag: .consumer.lag, paused: .consumer.paused}' <<<"$m")" >&2
+      return 0
+    }
+    sleep 3
+  done
+  printf '    %s: not reached in %ss: %s\n' "$1" "$2" "$(jq -c '{generation, instances: [.instances[] | {phase,
+    observed_generation, in_sync, age_s, message, lag: .consumer.lag}]}' <<<"$m" 2>/dev/null | head -c 600)" >&2
+  return 1
+}
+SYNCED='.instances[0].in_sync and .instances[0].age_s < 30'
+consumers_view() {
+  comp_until lake-sink 90 '.instances[0].instance == "lake-sink-0" and .instances[0].phase == "running"
+      and .instances[0].consumer.group == "ex11.lake-sink" and (.instances[0].consumer.partitions | length) == 6
+      and .desired.rotate_s == .defaults.rotate_s and '"$SYNCED" \
+    && comp_until auditor 90 '.instances[0].instance == "market-auditor-0" and .instances[0].phase == "running"
+      and .instances[0].consumer.protocol == "assign" and (.instances[0].consumer.partitions | length) == 15 and '"$SYNCED"
+}
+scraped() { # through PodMonitor ex11-lab (15 s interval)
+  local deadline=$((SECONDS + 120)) s=""
+  while (( SECONDS < deadline )); do
+    s="$(api viewer /lab .platform.scrapes)" \
+      && jq -e '[.[] | select(.up) | .pod] | index("lake-sink-0") != null and index("market-auditor-0") != null' <<<"$s" >/dev/null \
+      && { printf '    %s\n' "$(jq -c . <<<"$s")" >&2; return 0; }
+    sleep 5
+  done
+  printf '    scrapes: %s\n' "$s" >&2
+  return 1
+}
+market_day() { # market-sim produces: not in the 5-minute night between simulated days
+  comp_until market-sim 360 '.instances[0].phase == "running"'
+}
+sink_fast_batches() { # the batch boundaries need the typed confirmation; then a batch per 20 s of record time
+  sends admin 400 PATCH "$SINK_PATH" '{"spec":{"rotate_s":20}}' '.error | contains("rotate_s")' \
+    && sends admin 200 PATCH "$SINK_PATH" '{"spec":{"rotate_s":20},"confirm":"lake-sink"}' '.disruptive == ["rotate_s"]' \
+    && comp_until lake-sink 30 '.instances[0].effective.rotate_s == 20 and '"$SYNCED"
+}
+cov() { api viewer "/lake/coverage?topic=$T"; }
+cov_line() { jq -c '{clean, objects, partitions: [.partitions[] | {partition, first, last, batches, committed, gaps,
+  overlaps, committed_not_in_lake}]}' <<<"$1" | head -c 1200; }
+lake_lands() { # objects for every partition of trades, the coverage clean (a batch opened at 300 s closes first)
+  local deadline=$((SECONDS + 420)) c=""
+  while (( SECONDS < deadline )); do
+    c="$(cov 2>/dev/null)" && jq -e '.clean and (.partitions | length) == 6
+        and all(.partitions[]; .objects > 0 and .committed != null)' <<<"$c" >/dev/null && {
+      printf '    %s\n' "$(cov_line "$c")" >&2
+      printf '%s' "$c" >"$JAR_DIR/coverage.json"
+      return 0
+    }
+    sleep 10
+  done
+  printf '    not reached in 420 s: %s\n' "$(cov_line "$c" 2>/dev/null)" >&2
+  return 1
+}
+lake_in_rustfs() { # the same objects, listed with RustFS's root keys
+  local n
+  n="$(ex_rustfs_ls "$BUCKET" "raw/$T/" | grep -c '\.parquet$' || true)"
+  printf '    %s Parquet objects under s3://%s/raw/%s/ (rc ls as root); the console counted %s\n' \
+    "$n" "$BUCKET" "$T" "$(jq .objects "$JAR_DIR/coverage.json")" >&2
+  (( n > 0 && n >= $(jq .objects "$JAR_DIR/coverage.json") ))
+}
+parquet_preview() { # browse date= and hour= to an object: DECIMAL prices, the batch in the metadata, rows
+  local p key
+  p="$(api viewer "/lake?prefix=raw/$T/" '.prefixes[0]')" \
+    && p="$(api viewer "/lake?prefix=$p" '.prefixes[0]')" \
+    && key="$(api viewer "/lake?prefix=$p" '.objects[0].key')" || return 1
+  api viewer "/lake/object?key=$key" '.rows > 0 and (.preview | length) > 0 and .name.partition != null
+    and any(.columns[]; .name == "price" and (.logical // "" | test("Decimal")))
+    and .metadata["ex11.topic"] == "'"$T"'" and .metadata["ex11.first_offset"] == (.name.first | tostring)
+    and .preview[0].kafka_offset >= .name.first and .preview[0].kafka_offset <= .name.last' >/dev/null \
+    && printf '    %s: %s\n' "$key" "$(api viewer "/lake/object?key=$key" '{rows, compression, created_by,
+      first: (.preview[0] | {event_id, price, kafka_offset})}' | jq -c .)" >&2
+}
+sink_crash_recovers() { # kill -9 with records in the open batches; the restart replays from the committed offsets
+  local open before c="" deadline uid
+  open="$(comp lake-sink | jq '[.instances[0].consumer.partitions[] | .batch_records // 0] | add')"
+  before="$(cov)" && uid="$(kubectl -n "$EX_NAMESPACE" get pod lake-sink-0 -o jsonpath='{.metadata.uid}')" || return 1
+  printf '    killing lake-sink-0 with %s records in its open batches\n' "$open" >&2
+  (( open > 0 )) || return 1
+  kubectl -n "$EX_NAMESPACE" delete pod lake-sink-0 --grace-period=0 --force >/dev/null 2>&1
+  deadline=$((SECONDS + 180))
+  until [[ "$(kubectl -n "$EX_NAMESPACE" get pod lake-sink-0 -o jsonpath='{.metadata.uid} {.status.containerStatuses[0].ready}' 2>/dev/null)" =~ ^[a-z0-9-]+\ true$ ]] \
+    && [[ "$(kubectl -n "$EX_NAMESPACE" get pod lake-sink-0 -o jsonpath='{.metadata.uid}')" != "$uid" ]]; do
+    (( SECONDS < deadline )) || { printf '    lake-sink-0 not back in 180 s\n' >&2; return 1; }
+    sleep 3
+  done
+  # Every partition uploads past where the old pod stopped, and the lake stays clean.
+  # shellcheck disable=SC2016 # jq's own variables
+  local past='.clean and all(.partitions[]; . as $p | .last > ([$b.partitions[] | select(.partition == $p.partition) | .last // -1] | first))'
+  deadline=$((SECONDS + 240))
+  while (( SECONDS < deadline )); do
+    c="$(cov 2>/dev/null)" && jq -e --argjson b "$before" "$past" <<<"$c" >/dev/null && break
+    sleep 10
+  done
+  printf '    after the restart: %s\n' "$(cov_line "$c")" >&2
+  jq -e --argjson b "$before" "$past" <<<"$c" >/dev/null \
+    && comp_until lake-sink 60 '.instances[0].phase == "running" and .instances[0].age_s < 15 and '"$SYNCED"
+}
+auditor_clean() { # nothing missing, no duplicates, no broken bars, on records of both topics
+  local r
+  r="$(api viewer /auditor/report)" || return 1
+  printf '    %s\n' "$(jq -c '{clean, view: (.view | {sim_date, from_day_start, partitions}), topics: (.topics
+    | map_values({records, keys, missing, duplicates, reordered, baseline_keys, poison, p99_s: .latency.p99_s}))}' <<<"$r")" >&2
+  jq -e '.clean and .view.sim_date != null and .topics["'"$T"'"].records > 0 and .topics["'"$Q"'"].records > 0' <<<"$r" >/dev/null
+}
+group() { api viewer /groups/ex11.lake-sink; }
+sink_pause_grows_lag() { # pause keeps the partitions: no rebalance, commits frozen, lag grows
+  local a b
+  sends admin 200 PATCH "$SINK_PATH" '{"spec":{"running":false}}' '.disruptive == []' \
+    && comp_until lake-sink 30 '.instances[0].phase == "paused" and .instances[0].consumer.paused and '"$SYNCED" || return 1
+  sleep 5
+  a="$(group)" || return 1
+  sleep 20
+  b="$(group)" || return 1
+  printf '    paused: lag %s -> %s in 20 s; committed %s -> %s; members %s\n' "$(jq .total_lag <<<"$a")" \
+    "$(jq .total_lag <<<"$b")" "$(jq -c '[.partitions[].committed]' <<<"$a")" "$(jq -c '[.partitions[].committed]' <<<"$b")" \
+    "$(jq -c '[.group.members[]?.client_id]' <<<"$b")" >&2
+  (( $(jq .total_lag <<<"$b") > $(jq .total_lag <<<"$a") )) \
+    && [[ "$(jq -c '[.partitions[].committed]' <<<"$a")" == "$(jq -c '[.partitions[].committed]' <<<"$b")" ]] \
+    && jq -e '(.group.members | length) == 1' <<<"$b" >/dev/null
+}
+sink_resume_drains() { # every partition commits past the log end it had when resumed
+  local ends g="" deadline
+  ends="$(group | jq -c '[.partitions[] | {key: (.partition | tostring), value: .log_end}] | from_entries')" || return 1
+  sends admin 200 PATCH "$SINK_PATH" '{"spec":{"running":null}}' \
+    && comp_until lake-sink 30 '.instances[0].phase == "running" and (.instances[0].consumer.paused | not) and '"$SYNCED" || return 1
+  deadline=$((SECONDS + 150))
+  while (( SECONDS < deadline )); do
+    g="$(group)" && jq -e --argjson e "$ends" 'all(.partitions[]; .committed >= $e[.partition | tostring])' <<<"$g" >/dev/null && {
+      printf '    drained: lag %s, every partition committed past %s\n' "$(jq .total_lag <<<"$g")" "$ends" >&2
+      return 0
+    }
+    sleep 5
+  done
+  printf '    not drained in 150 s: resumed at %s, now %s\n' "$ends" "$(jq -c '[.partitions[] | {partition, committed}]' <<<"$g")" >&2
+  return 1
+}
+aud_records() { api viewer /auditor/report '[.topics[].records] | add'; }
+auditor_pauses() {
+  local a b
+  sends admin 200 PATCH "$AUD_PATH" '{"spec":{"running":false}}' \
+    && comp_until auditor 30 '.instances[0].phase == "paused" and '"$SYNCED" || return 1
+  sleep 3; a="$(aud_records)" || return 1
+  sleep 10; b="$(aud_records)" || return 1
+  printf '    paused: %s records audited, 10 s later %s\n' "$a" "$b" >&2
+  [[ "$a" == "$b" ]] && api viewer /auditor/report '.running == false' >/dev/null
+}
+auditor_resumes() {
+  local a
+  a="$(aud_records)" || return 1
+  sends admin 200 PATCH "$AUD_PATH" '{"spec":{"running":null}}' \
+    && comp_until auditor 30 '.instances[0].phase == "running" and '"$SYNCED" && sleep 10 && (( $(aud_records) > a ))
+}
+auditor_view_reset() { # a new view from the start of the simulated day, still clean
+  local since now
+  since="$(api viewer /auditor/report .view.since)" || return 1
+  now="$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)"
+  sends admin 200 PATCH "$AUD_PATH" '{"spec":{"reset_view":"'"$now"'"}}' '.disruptive == []' \
+    && comp_until auditor 30 '.instances[0].effective.reset_view == "'"$now"'" and '"$SYNCED" || return 1
+  sleep 10
+  api viewer /auditor/report '.view.since > "'"$since"'" and .view.sim_date != null and .clean
+    and ([.topics[].records] | add) > 0' >/dev/null
+}
+consumers_reset() { # tombstones: back to the Git defaults (the sink's batch boundaries need the confirmation)
+  sends admin 400 DELETE "$SINK_PATH" '{}' '.error | contains("rotate_s")' \
+    && sends admin 200 DELETE "$SINK_PATH" '{"confirm":"lake-sink"}' '.reset' \
+    && sends admin 200 DELETE "$AUD_PATH" '{}' '.reset' \
+    && comp_until lake-sink 30 '.control.reset and .instances[0].effective == .defaults and '"$SYNCED" \
+    && comp_until auditor 30 '.control.reset and .instances[0].effective == .defaults and '"$SYNCED"
+}
+consumers_audited() {
+  local a
+  a="$(api viewer "/topics/$AUDIT/messages?timestamp=$LAKE_T0&limit=500&filter=lab/")" || return 1
+  printf '    %s\n' "$(jq -c '[.records[].value.data | select(.target == "lab/lake-sink" or .target == "lab/auditor")
+    | "\(.target):\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
+  jq -e --arg viewer "$(console_user viewer)" '[.records[].value.data] as $r
+    | all(.records[]; .schema == "audit.v1" and .schema_error == null)
+    and any($r[]; .target == "lab/lake-sink" and .action == "lab-update" and .result == "ok" and .after.spec.running == false)
+    and any($r[]; .target == "lab/lake-sink" and .action == "lab-update" and .result == "error" and (.message | contains("confirm")))
+    and any($r[]; .target == "lab/lake-sink" and .result == "denied" and .username == $viewer)
+    and any($r[]; .target == "lab/lake-sink" and .action == "lab-reset" and .result == "ok")
+    and any($r[]; .target == "lab/auditor" and .action == "lab-update" and .result == "ok" and .after.spec.reset_view != null)
+    and any($r[]; .target == "lab/auditor" and .action == "lab-reset" and .result == "ok")' <<<"$a" >/dev/null
+}
+
+check "viewer: the Lab shows lake-sink (group ex11.lake-sink, 6 partitions) and the auditor (assign, 15 partitions) running, in sync" consumers_view
+check "Prometheus scrapes lake-sink-0 and market-auditor-0 (PodMonitor ex11-lab)" scraped
+check "viewer: pausing lake-sink is refused (403)" \
+  sends viewer 403 PATCH "$SINK_PATH" '{"spec":{"running":false}}' '.error | contains("kafka-admin")'
+check "admin: lake-sink's rotate_s needs the typed confirmation (400), then a batch per 20 s of record time" sink_fast_batches
+check "market-sim produces (a simulated day, not the night)" market_day
+check "Parquet lands for every partition of $T; the console's coverage has no gaps, overlaps or committed offsets outside the lake" lake_lands
+check "the objects are in RustFS (rc ls with the root keys)" lake_in_rustfs
+check "viewer: a Parquet preview (DECIMAL(18,4) prices, the batch's offsets in the metadata, rows inside the batch)" parquet_preview
+check "viewer: the preview of a missing object is not found (404)" \
+  api_status viewer "/lake/object?key=raw/$T/date=2026-01-05/hour=14/0-0-0.parquet" 404
+check "market-sim produces (a simulated day, not the night)" market_day
+check "lake-sink killed mid-batch (kill -9) replays from its committed offsets: no gap, no overlapping object, nothing committed outside the lake" \
+  sink_crash_recovers
+check "the auditor is clean: no missing seq, no duplicates, no broken bars on $T and $Q" auditor_clean
+check "market-sim produces (a simulated day, not the night)" market_day
+check "admin: pausing lake-sink keeps its partitions (one member, commits frozen) and its group lag grows" sink_pause_grows_lag
+check "admin: resuming lake-sink drains the lag (every partition commits past its log end at the resume)" sink_resume_drains
+check "admin: pausing the auditor stops its counts" auditor_pauses
+check "admin: resuming the auditor audits again" auditor_resumes
+check "admin: an auditor view reset rebuilds from the start of the simulated day, still clean" auditor_view_reset
+check "admin: lake-sink and the auditor reset to the Git defaults (the sink's needs the confirmation)" consumers_reset
+check "every Lab change of lake-sink and the auditor is in $AUDIT (ok, denied, error)" consumers_audited
+check "after all of it the lake is still clean" lake_lands
+check "after all of it the auditor is still clean" auditor_clean
 
 ex_log "Console negative checks"
 check "nobody ($(console_user nobody), no Kafka role) is refused by oauth2-proxy (403)" signs_in nobody 403

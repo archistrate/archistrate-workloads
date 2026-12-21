@@ -1,0 +1,10 @@
+{
+  "component": "lake-sink",
+  "instance": "lake-sink-0",
+  "updated_at": "2026-12-21T18:02:12.000000Z",
+  "kind": "status",
+  "observed_generation": 4,
+  "phase": "running",
+  "effective": {},
+  "consumer": {"protocol": "classic/cooperative-sticky", "paused": false, "lag": -1, "partitions": []}
+}

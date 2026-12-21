@@ -23,8 +23,8 @@ use anyhow::{Context, Result};
 use axum::Json;
 use axum::extract::{Path, State};
 use ex11_common::control::{
-    ControlKind, ControlRecord, GENERATION_HEADER, MarketSimSpec, StateBody, StateRecord, Status,
-    header_generation,
+    AuditorKnobs, AuditorSpec, ControlKind, ControlRecord, GENERATION_HEADER, LakeSinkKnobs,
+    LakeSinkSpec, MarketSimSpec, StateBody, StateRecord, Status, header_generation,
 };
 use ex11_common::kafka::KafkaEnv;
 use ex11_common::{schemas, topics};
@@ -45,6 +45,8 @@ use crate::audit::Action;
 /// When a field's change takes effect (shown next to it in the form); unlisted fields apply live.
 pub const NEXT_DAY: &str = "next simulated day";
 pub const NEW_SESSION: &str = "restarts the producer session";
+pub const NEXT_BATCH: &str = "next batch";
+pub const REBUILDS: &str = "rebuilds the consumer (a rebalance)";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Preset {
@@ -81,43 +83,107 @@ fn market_sim_desired(spec: &Value) -> Result<Value, String> {
     serde_json::to_value(knobs).map_err(|e| e.to_string())
 }
 
-/// The lab's components (K.3b: the producer; K.4 and K.5 add theirs).
+fn lake_sink_desired(spec: &Value) -> Result<Value, String> {
+    let spec: LakeSinkSpec = serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?;
+    let knobs = LakeSinkKnobs::default().apply(&spec)?;
+    serde_json::to_value(knobs).map_err(|e| e.to_string())
+}
+
+fn auditor_desired(spec: &Value) -> Result<Value, String> {
+    let spec: AuditorSpec = serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?;
+    let knobs = AuditorKnobs::default().apply(&spec)?;
+    serde_json::to_value(knobs).map_err(|e| e.to_string())
+}
+
+/// The lab's components (K.3b: the producer; K.4a: lake-sink and the auditor; K.4b and K.5 add theirs).
 pub fn components() -> Vec<Component> {
     let defaults = market_sim::config::Config::defaults().knobs;
     let burst = (defaults.rate * 10.0).min(2000.0);
-    vec![Component {
-        name: "market-sim",
-        title: "Producer: market-sim",
-        role: "producer",
-        schema_def: "market_sim_spec",
-        defaults: serde_json::to_value(&defaults).unwrap_or_default(),
-        applies: BTreeMap::from([
-            ("universe", NEXT_DAY),
-            ("seed", NEXT_DAY),
-            ("delivery", NEW_SESSION),
-            ("acks", NEW_SESSION),
-            ("linger_ms", NEW_SESSION),
-        ]),
-        disruptive: &["universe", "seed", "delivery", "partitioner", "key_mode"],
-        presets: vec![
-            Preset {
-                name: "default",
-                description: "universe, speed and rate back to the Git defaults",
-                patch: json!({"universe": null, "speed": null, "rate": null}),
-            },
-            Preset {
-                name: "small-fast",
-                description: "22 instruments at 60x: a simulated day in 6.5 minutes",
-                patch: json!({"universe": 22, "speed": 60}),
-            },
-            Preset {
-                name: "burst",
-                description: "10x the default rate",
-                patch: json!({"rate": burst}),
-            },
-        ],
-        desired: market_sim_desired,
-    }]
+    vec![
+        Component {
+            name: "market-sim",
+            title: "Producer: market-sim",
+            role: "producer",
+            schema_def: "market_sim_spec",
+            defaults: serde_json::to_value(&defaults).unwrap_or_default(),
+            applies: BTreeMap::from([
+                ("universe", NEXT_DAY),
+                ("seed", NEXT_DAY),
+                ("delivery", NEW_SESSION),
+                ("acks", NEW_SESSION),
+                ("linger_ms", NEW_SESSION),
+            ]),
+            disruptive: &["universe", "seed", "delivery", "partitioner", "key_mode"],
+            presets: vec![
+                Preset {
+                    name: "default",
+                    description: "universe, speed and rate back to the Git defaults",
+                    patch: json!({"universe": null, "speed": null, "rate": null}),
+                },
+                Preset {
+                    name: "small-fast",
+                    description: "22 instruments at 60x: a simulated day in 6.5 minutes",
+                    patch: json!({"universe": 22, "speed": 60}),
+                },
+                Preset {
+                    name: "burst",
+                    description: "10x the default rate",
+                    patch: json!({"rate": burst}),
+                },
+            ],
+            desired: market_sim_desired,
+        },
+        Component {
+            name: "lake-sink",
+            title: "Consumer: lake-sink",
+            role: "consumer",
+            schema_def: "lake_sink_spec",
+            defaults: serde_json::to_value(LakeSinkKnobs::default()).unwrap_or_default(),
+            applies: BTreeMap::from([
+                ("max_records", NEXT_BATCH),
+                ("rotate_s", NEXT_BATCH),
+                ("quotes", REBUILDS),
+                ("group_protocol", REBUILDS),
+                ("assignor", REBUILDS),
+            ]),
+            // A replay across a change of the batch boundaries cuts other batches than the
+            // uploaded ones: the lake gets overlapping objects (DESIGN §7.1).
+            disruptive: &["max_records", "rotate_s"],
+            presets: vec![
+                Preset {
+                    name: "default",
+                    description: "batch and upload settings back to the Git defaults",
+                    patch: json!({"max_records": null, "rotate_s": null,
+                                  "upload_delay_ms": null, "upload_queue": null}),
+                },
+                Preset {
+                    name: "fast-batches",
+                    description: "a batch per 30 s of record time: objects appear quickly",
+                    patch: json!({"rotate_s": 30}),
+                },
+                Preset {
+                    name: "slow-sink",
+                    description: "5 s per upload and a queue of 2: backpressure pauses the sink (B4)",
+                    patch: json!({"upload_delay_ms": 5000, "upload_queue": 2}),
+                },
+            ],
+            desired: lake_sink_desired,
+        },
+        Component {
+            name: "auditor",
+            title: "Consumer: market-auditor",
+            role: "consumer",
+            schema_def: "auditor_spec",
+            defaults: serde_json::to_value(AuditorKnobs::default()).unwrap_or_default(),
+            applies: BTreeMap::from([(
+                "reset_view",
+                "rebuilds the view from the start of the simulated day",
+            )]),
+            disruptive: &[],
+            presets: vec![],
+            desired: auditor_desired,
+        },
+    ]
 }
 
 // ---------------------------------------------------------------- the view
@@ -430,11 +496,17 @@ async fn platform(s: &AppState) -> Value {
             None
         });
     let sel = s.metric_selector("");
-    let (exporter, reporter) = tokio::join!(
+    let (exporter, reporter, scrapes) = tokio::join!(
         s.prom.query_or_empty(format!("kafka_brokers{{{sel}}}")),
         s.prom
             .query_or_empty(format!("kafka_server_replicamanager_leadercount{{{sel}}}")),
+        // The lab's consumers, through PodMonitor ex11-lab (K.4a).
+        s.prom.query_or_empty(r#"up{job=~".*/ex11-lab"}"#.to_owned()),
     );
+    let scrapes: Vec<Value> = scrapes
+        .iter()
+        .map(|x| json!({"pod": x.label("pod"), "up": x.value == 1.0}))
+        .collect();
     json!({
         "kafka": cr.as_ref().and_then(|c| c.pointer("/metadata/name")).cloned(),
         "cruise_control": {
@@ -450,6 +522,7 @@ async fn platform(s: &AppState) -> Value {
             "brokers_reporting": reporter.len(),
         },
         "prometheus": s.prom.enabled(),
+        "scrapes": scrapes,
     })
 }
 
@@ -744,15 +817,51 @@ mod tests {
 
     #[test]
     fn presets_are_valid_specs() {
-        let c = market_sim();
         let v = schemas::validator("control.v1").unwrap();
-        for p in &c.presets {
-            let spec = merge(&json!({"running": true}), p.patch.as_object().unwrap());
-            let rec = json!({"component": "market-sim", "kind": "spec", "generation": 1,
-                "updated_at": "2026-12-21T17:00:00.000000Z", "updated_by": "test", "spec": spec});
-            schemas::check(&v, &rec).unwrap_or_else(|e| panic!("preset {}: {e}", p.name));
-            (c.desired)(&spec).unwrap_or_else(|e| panic!("preset {}: {e}", p.name));
+        for c in components() {
+            for p in &c.presets {
+                let spec = merge(&json!({"running": true}), p.patch.as_object().unwrap());
+                let rec = json!({"component": c.name, "kind": "spec", "generation": 1,
+                    "updated_at": "2026-12-21T17:00:00.000000Z", "updated_by": "test", "spec": spec});
+                schemas::check(&v, &rec)
+                    .unwrap_or_else(|e| panic!("{} preset {}: {e}", c.name, p.name));
+                (c.desired)(&spec).unwrap_or_else(|e| panic!("{} preset {}: {e}", c.name, p.name));
+            }
+            // The Git defaults are a valid spec of the component's own schema.
+            let rec = json!({"component": c.name, "kind": "spec", "generation": 1,
+                "updated_at": "2026-12-21T17:00:00.000000Z", "updated_by": "test", "spec": c.defaults});
+            schemas::check(&v, &rec).unwrap_or_else(|e| panic!("{} defaults: {e}", c.name));
         }
+    }
+
+    #[test]
+    fn consumers_resolve_with_their_own_rules() {
+        let sink = components()
+            .into_iter()
+            .find(|c| c.name == "lake-sink")
+            .unwrap();
+        let d = (sink.desired)(&json!({"running": false, "rotate_s": 20})).unwrap();
+        assert_eq!(
+            (d["running"].clone(), d["rotate_s"].clone()),
+            (json!(false), json!(20))
+        );
+        assert_eq!(d["max_records"], sink.defaults["max_records"]);
+        let before = (sink.desired)(&json!({})).unwrap();
+        assert!(
+            disruptive_changes(
+                &sink,
+                &before,
+                &(sink.desired)(&json!({"running": false})).unwrap()
+            )
+            .is_empty()
+        );
+        assert_eq!(disruptive_changes(&sink, &before, &d), ["rotate_s"]);
+        let auditor = components()
+            .into_iter()
+            .find(|c| c.name == "auditor")
+            .unwrap();
+        let d = (auditor.desired)(&json!({"reset_view": "2026-12-21T17:00:00.000000Z"})).unwrap();
+        assert_eq!(d["running"], json!(true));
     }
 
     #[test]

@@ -4,6 +4,8 @@
 # client ex-11-kafka-markets-console-bff (Secret kafka-client-console-bff,
 # created by deploy.sh). It reads the Strimzi resources in `kafka` with its
 # ServiceAccount (prereq/console-rbac.yaml) and metrics from Prometheus (platform P8).
+# The lake browser (K.4a) reads S3 with STS web identity for ServiceAccount
+# kafka-console (RustFS policy *:ro), injected by the platform (P3).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -59,6 +61,9 @@ spec:
               valueFrom: {secretKeyRef: {name: kafka-client-console-bff, key: client-id}}
             - name: EX11_OIDC_CLIENT_SECRET
               valueFrom: {secretKeyRef: {name: kafka-client-console-bff, key: client-secret}}
+            - {name: AWS_ENDPOINT_URL_S3, value: "https://rustfs-svc.rustfs.svc.cluster.local:9000"}
+            - {name: EX11_S3_BUCKET, value: ex-11-kafka-markets}
+            - {name: CONSOLE_AUDITOR_URL, value: "http://market-auditor:8080"}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:

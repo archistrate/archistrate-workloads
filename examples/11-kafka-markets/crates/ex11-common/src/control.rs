@@ -138,6 +138,183 @@ pub struct MarketSimSpec {
     pub trade_share: Option<f64>,
 }
 
+/// A consumer group's protocol: `classic` (★) or KIP-848's `consumer`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupProtocol {
+    #[default]
+    Classic,
+    Consumer,
+}
+
+impl GroupProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GroupProtocol::Classic => "classic",
+            GroupProtocol::Consumer => "consumer",
+        }
+    }
+}
+
+/// The client-side assignor of the classic protocol (the consumer protocol assigns on the broker).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Assignor {
+    #[default]
+    #[serde(rename = "cooperative-sticky")]
+    CooperativeSticky,
+    #[serde(rename = "range")]
+    Range,
+    #[serde(rename = "roundrobin")]
+    RoundRobin,
+}
+
+impl Assignor {
+    /// librdkafka's `partition.assignment.strategy` value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Assignor::CooperativeSticky => "cooperative-sticky",
+            Assignor::Range => "range",
+            Assignor::RoundRobin => "roundrobin",
+        }
+    }
+}
+
+/// lake-sink's spec (DESIGN §5.1, §7.1). A missing field means the Git default ([`LakeSinkKnobs::default`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LakeSinkSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_records: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload_queue: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quotes: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_protocol: Option<GroupProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignor: Option<Assignor>,
+}
+
+/// lake-sink's effective settings: the Git defaults with the spec applied.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LakeSinkKnobs {
+    /// `false` pauses every assigned partition; the sink stays in its group.
+    pub running: bool,
+    /// A batch closes at the first record whose offset reaches `first + max_records`.
+    pub max_records: u32,
+    /// ... or whose record timestamp crosses a `rotate_s` boundary (record time, never wall clock).
+    pub rotate_s: u32,
+    /// A sleep before each upload: a slow sink (experiment B4).
+    pub upload_delay_ms: u32,
+    /// Closed batches waiting for upload; when full, the sink pauses its partitions.
+    pub upload_queue: u32,
+    /// Also sink quotes (trades always).
+    pub quotes: bool,
+    pub group_protocol: GroupProtocol,
+    pub assignor: Assignor,
+}
+
+impl Default for LakeSinkKnobs {
+    fn default() -> Self {
+        Self {
+            running: true,
+            max_records: 50_000,
+            rotate_s: 300,
+            upload_delay_ms: 0,
+            upload_queue: 4,
+            quotes: false,
+            group_protocol: GroupProtocol::Classic,
+            assignor: Assignor::CooperativeSticky,
+        }
+    }
+}
+
+fn in_range(name: &str, v: u32, min: u32, max: u32) -> Result<u32, String> {
+    if (min..=max).contains(&v) {
+        Ok(v)
+    } else {
+        Err(format!("{name} must be in {min}..={max} (got {v})"))
+    }
+}
+
+impl LakeSinkKnobs {
+    /// The spec applied to these settings; the ranges are `control.v1.json`'s.
+    pub fn apply(&self, s: &LakeSinkSpec) -> Result<Self, String> {
+        Ok(Self {
+            running: s.running.unwrap_or(self.running),
+            max_records: in_range(
+                "max_records",
+                s.max_records.unwrap_or(self.max_records),
+                100,
+                100_000,
+            )?,
+            rotate_s: in_range("rotate_s", s.rotate_s.unwrap_or(self.rotate_s), 10, 3600)?,
+            upload_delay_ms: in_range(
+                "upload_delay_ms",
+                s.upload_delay_ms.unwrap_or(self.upload_delay_ms),
+                0,
+                60_000,
+            )?,
+            upload_queue: in_range(
+                "upload_queue",
+                s.upload_queue.unwrap_or(self.upload_queue),
+                1,
+                16,
+            )?,
+            quotes: s.quotes.unwrap_or(self.quotes),
+            group_protocol: s.group_protocol.unwrap_or(self.group_protocol),
+            assignor: s.assignor.unwrap_or(self.assignor),
+        })
+    }
+
+    /// Settings that need a new consumer (and so a rebalance) when they change.
+    pub fn consumer_changes(&self, other: &Self) -> bool {
+        (self.quotes, self.group_protocol, self.assignor)
+            != (other.quotes, other.group_protocol, other.assignor)
+    }
+}
+
+/// market-auditor's spec (DESIGN §5.1, §7.2).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AuditorSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
+    /// A new value (the Lab's button writes the time) rebuilds the view from the
+    /// start of the simulated day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_view: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuditorKnobs {
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_view: Option<String>,
+}
+
+impl Default for AuditorKnobs {
+    fn default() -> Self {
+        Self {
+            running: true,
+            reset_view: None,
+        }
+    }
+}
+
+impl AuditorKnobs {
+    pub fn apply(&self, s: &AuditorSpec) -> Result<Self, String> {
+        Ok(Self {
+            running: s.running.unwrap_or(self.running),
+            reset_view: s.reset_view.clone().or_else(|| self.reset_view.clone()),
+        })
+    }
+}
+
 /// `max` or a wall-clock rate in events per second.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -202,6 +379,8 @@ pub enum Phase {
     /// Between sessions (no trades or quotes).
     Night,
     Stopped,
+    /// A consumer that `pause()`d its partitions: still in its group, lag grows.
+    Paused,
     Done,
     Failed,
     Cancelled,
@@ -257,6 +436,49 @@ pub struct Status {
     pub pending: serde_json::Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Consumers (K.4+): group, partitions, lag and counters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<Box<ConsumerStatus>>,
+}
+
+/// What a consumer reports next to its phase (lake-sink, market-auditor; K.4+).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConsumerStatus {
+    /// The consumer group; `None` for `assign`-only readers (the auditor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// `classic/cooperative-sticky`, `consumer`, or `assign`.
+    pub protocol: String,
+    /// The partitions are paused: by the spec, or by backpressure.
+    pub paused: bool,
+    /// Paused because the upload queue is full (not by the spec).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backpressure: bool,
+    /// Σ lag over the assigned partitions (high watermark − committed, or − position for readers).
+    pub lag: i64,
+    pub partitions: Vec<PartitionStatus>,
+    /// Component counters, e.g. `records`, `batches`, `objects`, `gaps`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub totals: std::collections::BTreeMap<String, u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PartitionStatus {
+    pub topic: String,
+    pub partition: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag: Option<i64>,
+    /// The open (not yet uploaded) batch: its first offset and record count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_first: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_records: Option<u64>,
 }
 
 /// What a restart needs to replay the current simulated day: its opening

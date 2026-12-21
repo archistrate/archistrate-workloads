@@ -1,0 +1,95 @@
+# lake-sink: Kafka → Parquet on S3 (DESIGN §7.1). A StatefulSet: the pod name is
+# its static group membership (group.instance.id) and its state key, so a
+# restart within the session timeout keeps its partitions without a rebalance.
+# Kafka: OAUTHBEARER as client ex-11-kafka-markets-lake-sink (Secret
+# kafka-client-lake-sink, created by deploy.sh). S3: STS web identity for
+# ServiceAccount lake-sink, injected by the platform's admission policy (RustFS
+# opt-in, platform P3); the RustFS policy (raw/ read-write) is applied by deploy.sh.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lake-sink
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lake-sink
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: lake-sink
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: lake-sink
+spec:
+  serviceName: lake-sink
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: lake-sink
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: lake-sink
+        app.kubernetes.io/part-of: ex-11-kafka-markets
+        ex11.lab/metrics: "true"
+    spec:
+      serviceAccountName: lake-sink
+      automountServiceAccountToken: false
+      # SIGTERM: drop the open batches, finish the queued uploads, commit (≤ 20 s).
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: lake-sink
+          image: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
+          command: ["/usr/local/bin/lake-sink"]
+          env:
+            - name: EX11_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: EX11_LOG_FORMAT, value: json}
+            - {name: EX11_HTTP_ADDR, value: "0.0.0.0:8080"}
+            - {name: EX11_KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9096"}
+            - {name: EX11_KAFKA_CA, value: /etc/ex11/kafka-ca/ca.crt}
+            - name: EX11_OIDC_TOKEN_ENDPOINT
+              value: https://iam.kind.archistrate.dev/realms/platform/protocol/openid-connect/token
+            - {name: EX11_HTTPS_EXTRA_CA, value: /etc/archistrate/gateway-ca/ca.crt}
+            - name: EX11_OIDC_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: kafka-client-lake-sink, key: client-id}}
+            - name: EX11_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: kafka-client-lake-sink, key: client-secret}}
+            # RustFS; the credentials (web identity), region and CA come from the platform's injection.
+            - {name: AWS_ENDPOINT_URL_S3, value: "https://rustfs-svc.rustfs.svc.cluster.local:9000"}
+            - {name: EX11_S3_BUCKET, value: ex-11-kafka-markets}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka-ca, mountPath: /etc/ex11/kafka-ca, readOnly: true}
+            - {name: gateway-ca, mountPath: /etc/archistrate/gateway-ca, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: kafka-ca, secret: {secretName: kafka-cluster-ca}}
+        - {name: gateway-ca, configMap: {name: kind-gateway-ca, optional: true}}
