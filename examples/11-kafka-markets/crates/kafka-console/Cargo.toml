@@ -14,6 +14,7 @@ axum = { workspace = true, features = ["json", "query"] }
 base64 = "0.22"
 chrono.workspace = true
 ex11-common.workspace = true
+futures-util = { version = "0.3", default-features = false }
 # Linked against the same vendored, static OpenSSL as librdkafka (workloads ADR 0003).
 openssl = "0.10"
 rdkafka.workspace = true

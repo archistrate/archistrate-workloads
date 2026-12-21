@@ -1,9 +1,10 @@
 import { useState } from "react";
+import { AclTable } from "./acls.tsx";
 import type { BrokerDetail, ClusterView, PartitionDetail, TopicDetail, TopicSummary } from "./api.ts";
 import { Badge, Configs, Status } from "./components.tsx";
 import { bytes, duration, num, retentionBytes } from "./format.ts";
 import { useApi } from "./hooks.ts";
-import { href } from "./router.ts";
+import { href, hrefQuery } from "./router.ts";
 
 const REFRESH_MS = 5000;
 
@@ -233,6 +234,15 @@ export function Topic({ name }: { name: string }) {
             <a href={href("topics")}>Topics</a> / {t.name}
           </p>
           <h1 className="mono">{t.name}</h1>
+          <p>
+            <a href={href("topics", t.name, "messages")}>Messages</a> · <a href={href("topics", t.name, "tail")}>Live tail</a>
+            {t.schema !== null && (
+              <>
+                {" "}
+                · schema <a href={href("schemas", t.schema)}>{t.schema}</a>
+              </>
+            )}
+          </p>
           <NoMetrics metrics={t.metrics} />
           {t.gitops && (
             <p>
@@ -284,6 +294,12 @@ export function Topic({ name }: { name: string }) {
           </label>{" "}
           <input placeholder="filter" value={filter} onChange={(e) => setFilter(e.target.value)} />
           <Configs entries={showAll ? t.configs : t.configs.filter((c) => !c.is_default)} filter={filter} />
+          <h2>ACLs on this topic</h2>
+          <p className="muted">
+            Every <span className="mono">KafkaUser</span> rule that matches the topic (literal, prefix or{" "}
+            <span className="mono">*</span>). See <a href={href("acls")}>all ACLs</a>.
+          </p>
+          <AclTable entries={t.acls} />
           {t.kafka_topic !== null && t.kafka_topic !== undefined && (
             <>
               <h2>KafkaTopic resource</h2>
@@ -312,6 +328,13 @@ export function Partition({ topic, id }: { topic: string; id: string }) {
           <h1>
             <span className="mono">{d.topic}</span> / {d.partition.id}
           </h1>
+          <p>
+            <a href={hrefQuery(["topics", d.topic, "messages"], { partition: d.partition.id })}>Messages</a> ·{" "}
+            <a href={hrefQuery(["topics", d.topic, "messages"], { partition: d.partition.id, offset: d.partition.log_start_offset })}>
+              from the log start
+            </a>{" "}
+            · <a href={hrefQuery(["topics", d.topic, "tail"], { partition: d.partition.id })}>Live tail</a>
+          </p>
           <NoMetrics metrics={d.metrics} />
           <dl className="facts">
             <dt>Leader</dt>

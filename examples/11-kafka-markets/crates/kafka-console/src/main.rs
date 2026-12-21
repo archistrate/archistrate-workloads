@@ -11,11 +11,14 @@
 //! | `CONSOLE_PROMETHEUS_URL` | Prometheus base URL; unset = no metrics |
 //! | `CONSOLE_KAFKA_NAMESPACE` / `CONSOLE_KAFKA_CLUSTER` | the Strimzi `Kafka` CR (default `kafka`/`kafka`) |
 //! | `CONSOLE_UI_DIR` | the built SPA (default `/usr/share/kafka-console/ui`) |
+//! | `CONSOLE_TAILS_PER_USER` | live tails a user may hold open (default 3) |
 //! | `EX11_HTTPS_EXTRA_CA` | `:`-separated PEM files also trusted for HTTPS (kind: the gateway CA) |
 //! | `EX11_KAFKA_*`, `EX11_OIDC_*` | the BFF's Kafka identity (`ex11_common::kafka`) |
 
 mod api;
 mod auth;
+mod browse;
+mod groups;
 mod kafka;
 mod kube;
 mod prom;
@@ -72,6 +75,11 @@ async fn main() -> Result<()> {
     let http = http_client()?;
 
     let kafka_env = ex11_common::kafka::KafkaEnv::from_env("console")?;
+    let tails_per_user = match var("CONSOLE_TAILS_PER_USER") {
+        Some(v) => v.parse().context("CONSOLE_TAILS_PER_USER")?,
+        None => 3,
+    };
+    let shutting_down = Arc::new(AtomicBool::new(false));
     let state = Arc::new(api::AppState {
         verifier: auth::TokenVerifier::new(
             issuer.clone(),
@@ -84,6 +92,8 @@ async fn main() -> Result<()> {
         kube: kube::Kube::in_cluster()?,
         kafka_namespace: var("CONSOLE_KAFKA_NAMESPACE").unwrap_or_else(|| "kafka".into()),
         kafka_cluster: var("CONSOLE_KAFKA_CLUSTER").unwrap_or_else(|| "kafka".into()),
+        tails: browse::TailLimits::new(tails_per_user),
+        shutting_down: shutting_down.clone(),
     });
     tracing::info!(
         principal = kafka_env.principal(),
@@ -119,6 +129,13 @@ async fn main() -> Result<()> {
         .route("/topics", get(api::topics))
         .route("/topics/{name}", get(api::topic))
         .route("/topics/{name}/partitions/{id}", get(api::partition))
+        .route("/topics/{name}/messages", get(api::messages))
+        // Its own prefix: the HTTPRoute gives it a longer timeout (manifests/httproute.yaml).
+        .route("/tail/{name}", get(api::tail))
+        .route("/groups", get(api::groups))
+        .route("/groups/{id}", get(api::group))
+        .route("/schemas/{name}", get(api::schema))
+        .route("/acls", get(api::acls))
         .fallback(|| async {
             (
                 StatusCode::NOT_FOUND,
@@ -150,7 +167,11 @@ async fn main() -> Result<()> {
         .with_context(|| format!("binding {addr}"))?;
     tracing::info!(addr, "listening");
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            // Open tails end at their next flush instead of holding the shutdown.
+            shutting_down.store(true, Ordering::Relaxed);
+        })
         .await?;
     Ok(())
 }

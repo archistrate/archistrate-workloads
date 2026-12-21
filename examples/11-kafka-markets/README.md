@@ -11,6 +11,10 @@ serves a React SPA behind oauth2-proxy; a `kafka-viewers` member walks cluster �
 without a Kafka role is refused. The BFF re-checks every API call's access token itself and reads Kafka as its own
 least-privilege identity, so the broker, not the UI, keeps the other applications' topics out of view.
 
+**What it adds (K.2b):** the console reads **messages** (by offset, time, key, or a bounded content filter), follows a
+**live tail**, and shows **consumer groups** with lag per partition and its history, each topic's **schema** and the
+**ACLs**. Reading never moves anyone's offsets: the BFF `assign()`s partitions without joining a group.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
 console (K.2–K.3), the lake sink, auditor and lab consumers (K.4), Spark (K.5), the experiments (K.6) and ClickHouse
 (K.7).
@@ -82,9 +86,9 @@ that is the `oauth` listener through kgateway (`kafka-oauth.kind.archistrate.dev
 (`kubectl -n ex-11-kafka-markets get secret kafka-client-market-sim`). Use `--instance` with another name, so its
 checkpoint doesn't collide with the in-cluster `market-sim-0`.
 
-## The console (K.2a)
+## The console (K.2a, K.2b)
 
-**Cluster** area, read-only (the **Lab** area arrives in K.3; messages, live tail and consumer groups in K.2b):
+**Cluster** area, read-only (the **Lab** area arrives in K.3):
 * **Cluster:** id, Kafka and Strimzi versions, the **active controller** (the KRaft quorum leader), brokers with
   leader and partition counts, and each node's view of the metadata quorum (state, leader, epoch, high watermark,
   log end). Under KRaft, a metadata response names a random broker as "controller"; the page shows both.
@@ -92,6 +96,19 @@ checkpoint doesn't collide with the in-cluster `market-sim-0`.
   retention, records and size. A **GitOps** badge marks topics owned by a `KafkaTopic` (structure changes go to Git).
 * **Topic → partition:** leader, replicas, ISR, log start/end offsets, records/s and size per replica; the topic's
   non-default configs and its `KafkaTopic`; a broker's configs.
+* **Messages** (from a topic or partition): the newest records, or from an offset or a time (`offsetsForTimes`),
+  by **key**, or through a **filter** (a substring, or `/json/pointer=value`). Kafka has no key or content index: a
+  key is hashed with murmur2 (as Java producers do) to its one partition, and a filter scans at most 10,000 records
+  within 10 s; the page says how much it read. Each record shows its decoded JSON, headers (CloudEvents), timestamp
+  type, and whether it matches the schema its `ce_dataschema` header names. `read_committed` by default.
+* **Live tail:** Server-Sent Events from `/api/tail/<topic>`. The server buffers at most 1,000 records per tail and
+  drops (and counts) the oldest when the browser falls behind; 3 tails per user, 15 minutes each.
+* **Groups:** every `ex11.*` group with its protocol (**classic** or **consumer**, KIP-848), state, members,
+  assignor and coordinator; a group's page has the live lag per partition (log end − committed offset), each
+  partition's owner, the target assignment while a consumer-protocol member reconciles, and 30 minutes of lag
+  history from Kafka Exporter.
+* **Schema** and **ACLs:** a topic's JSON Schema from Git (the text the components validate with), and the
+  `KafkaUser` rules that match a topic or group; the ACLs page lists every rule on `ex11.*` and the super users.
 
 Kafka has no API for replica sizes or the quorum that librdkafka speaks, so those come from Prometheus (platform P8:
 Strimzi Metrics Reporter + Kafka Exporter). Its series carry the topic as `ex11_markets_trades_v1`: the reporter
@@ -170,26 +187,50 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
   ok   viewer: ex11.markets.trades.v1 partitions (leaders, ISR 3, log end > 0), its KafkaTopic and min.insync.replicas=2
   ok   viewer: ex11.markets.trades.v1 partition sizes and rates from Prometheus
   ok   viewer: partition ex11.markets.trades.v1/0 has 3 in-sync replicas and one leader
+==> Console (K.2b): messages, live tail, consumer groups, schemas, ACLs
+  ok   viewer: messages of ex11.markets.trades.v1/0 from an offset (20 in order, decoded JSON valid against trade.v1, CloudEvents headers)
+  ok   viewer: the newest 30 messages of ex11.markets.trades.v1 across its 6 partitions
+  ok   viewer: messages of ex11.markets.trades.v1 since a timestamp (ListOffsets by time)
+  ok   viewer: messages by key read only the key's murmur2 partition (= the partition it was found on)
+  ok   viewer: the content filter /security_id=<key> returns only that security, within the 10k scan bound
+  ok   viewer: a live tail streams start, records and end events (SSE through kgateway and oauth2-proxy)
+  ok   the tails moved no offsets: the console's reader group ex11.console.reader doesn't exist (404)
+  ok   viewer: a 4th live tail while 3 are open is refused (429)
+  ok   groups ex11.lab.verify.classic and ex11.lab.verify.consumer are Stable with one member each
+  ok   viewer: ex11.lab.verify.classic (classic) has lag on each of the 6 partitions of ex11.markets.trades.v1, all assigned
+  ok   viewer: ex11.lab.verify.consumer (consumer, KIP-848) has lag on each of the 6 partitions of ex11.markets.trades.v1, all assigned
+  ok   viewer: ex11.lab.verify.classic's lag history from Kafka Exporter (Prometheus), per partition
+  ok   viewer: ex11.markets.trades.v1's schema is trade.v1, served from Git
+  ok   viewer: ACLs: market-sim writes and the auditor reads ex11.markets.trades.v1; the 4 ex11 KafkaUsers are listed
   ok   the admin (ex-11-kafka-markets-admin) signs in and is kafka-admin
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
+  ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
+  ok   viewer: a group outside ex11 is not found (404)
+  ok   viewer: an offset without a partition is refused (400)
   ok   the BFF refuses a request without a token (401)
   ok   the BFF refuses a malformed token (401)
   ok   the BFF refuses a token issued to another client, ex-11-kafka-markets-console-bff (401)
+  ok   the BFF refuses a live tail without a token (401)
+==> The verification groups
+  ok   both group readers ran to the end and left their groups
+  ok   the verification groups are deleted (as ex-11-kafka-markets-console-bff)
 ==> All checks passed.
 ```
 
 Offsets advance only during a simulated session: right after a session ends, the night gap lasts 5 wall minutes, so
-the offsets check waits up to 7 minutes.
+the offsets check waits up to 7 minutes. The K.2b checks add about 2 minutes: two `ex11-lab consume` Jobs hold the
+groups `ex11.lab.verify.classic` and `ex11.lab.verify.consumer` for 120 s (verify deletes them at the end), and Kafka
+Exporter's lag reaches Prometheus at its scrape interval.
 
 ## Identities
 
 | Component | Keycloak client = KafkaUser | Used for |
 |---|---|---|
 | market-sim | `ex-11-kafka-markets-market-sim` | the stream; a negative check |
-| console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads; the first control record; teardown's cleanup and proof |
+| console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads (metadata, records, tails, groups); the first control record; teardown's cleanup and proof |
 | auditor | `ex-11-kafka-markets-auditor` | a negative check (read-only identity writing) |
-| ex11-lab | `ex-11-kafka-markets-lab` | verification reads |
+| ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the two verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
 
 The console's **sign-in** client `ex-11-kafka-markets-console` is separate: oauth2-proxy runs the authorization-code
 flow with it, and the BFF accepts only access tokens issued to it (`azp`) that carry `kafka-viewer` or

@@ -44,6 +44,37 @@ struct VectorSample {
     value: (f64, String),
 }
 
+#[derive(Deserialize)]
+struct RangeResponse {
+    status: String,
+    data: Option<RangeData>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RangeData {
+    result: Vec<MatrixSample>,
+}
+
+#[derive(Deserialize)]
+struct MatrixSample {
+    metric: BTreeMap<String, String>,
+    values: Vec<(f64, String)>,
+}
+
+/// One series of a range query: its labels and (unix seconds, value) points.
+#[derive(Debug, Clone)]
+pub struct Series {
+    pub labels: BTreeMap<String, String>,
+    pub points: Vec<(f64, f64)>,
+}
+
+impl Series {
+    pub fn label(&self, name: &str) -> &str {
+        self.labels.get(name).map(String::as_str).unwrap_or("")
+    }
+}
+
 impl Prometheus {
     pub fn new(base: Option<String>, http: reqwest::Client) -> Self {
         Self { base, http }
@@ -81,6 +112,54 @@ impl Prometheus {
                     labels: s.metric,
                     value,
                 })
+            })
+            .collect())
+    }
+
+    /// A range query over the last `window`, one point per `step`.
+    pub async fn query_range(
+        &self,
+        promql: &str,
+        window: std::time::Duration,
+        step: std::time::Duration,
+    ) -> Result<Vec<Series>> {
+        let Some(base) = &self.base else {
+            return Ok(vec![]);
+        };
+        let end = chrono::Utc::now().timestamp() as f64;
+        let start = end - window.as_secs_f64();
+        let r: RangeResponse = self
+            .http
+            .get(format!("{base}/api/v1/query_range"))
+            .query(&[
+                ("query", promql.to_owned()),
+                ("start", start.to_string()),
+                ("end", end.to_string()),
+                ("step", step.as_secs().to_string()),
+            ])
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .with_context(|| format!("Prometheus range query {promql}"))?
+            .json()
+            .await
+            .context("parsing the Prometheus response")?;
+        if r.status != "success" {
+            bail!("Prometheus: {}", r.error.unwrap_or_default());
+        }
+        Ok(r.data
+            .map(|d| d.result)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| Series {
+                labels: s.metric,
+                points: s
+                    .values
+                    .into_iter()
+                    .filter_map(|(t, v)| {
+                        Some((t, v.parse::<f64>().ok().filter(|v| v.is_finite())?))
+                    })
+                    .collect(),
             })
             .collect())
     }
