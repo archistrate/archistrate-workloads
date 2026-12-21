@@ -477,7 +477,7 @@ impl AppState {
             .filter_map(|x| {
                 Some((
                     prom::broker_of_pod(x.label("kubernetes_pod_name"))?,
-                    x.label("state").to_owned(),
+                    x.label("current_state").to_owned(),
                 ))
             })
             .collect();
