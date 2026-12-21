@@ -325,7 +325,7 @@ schema_view() {
 acl_view() {
   api viewer "/topics/$T" '[.acls[] | select(.user == "ex-11-kafka-markets-market-sim" and (.operations | index("Write")))] | length == 1' >/dev/null \
     && api viewer "/topics/$T" '[.acls[] | select(.user == "ex-11-kafka-markets-auditor" and (.operations | index("Read")))] | length == 1' >/dev/null \
-    && api viewer /acls '[.users[].name] | contains(["ex-11-kafka-markets-market-sim", "ex-11-kafka-markets-console-bff", "ex-11-kafka-markets-auditor", "ex-11-kafka-markets-lab"])' >/dev/null
+    && api viewer /acls '[.users[].name] | contains(["ex-11-kafka-markets-market-sim", "ex-11-kafka-markets-console-bff", "ex-11-kafka-markets-auditor", "ex-11-kafka-markets-lab", "ex-11-kafka-markets-lake-sink"])' >/dev/null
 }
 
 admin_signs_in() { signs_in admin 200 && me_is admin '.admin'; }
@@ -378,7 +378,7 @@ check "viewer: $G_CLASSIC (classic) has lag on each of the 6 partitions of $T, a
 check "viewer: $G_CONSUMER (consumer, KIP-848) has lag on each of the 6 partitions of $T, all assigned" group_lag "$G_CONSUMER" consumer
 check "viewer: $G_CLASSIC's lag history from Kafka Exporter (Prometheus), per partition" group_history
 check "viewer: $T's schema is trade.v1, served from Git" schema_view
-check "viewer: ACLs: market-sim writes and the auditor reads $T; the 4 ex11 KafkaUsers are listed" acl_view
+check "viewer: ACLs: market-sim writes and the auditor reads $T; the 5 ex11 KafkaUsers are listed" acl_view
 check "the admin ($(console_user admin)) signs in and is kafka-admin" admin_signs_in
 
 AUDIT=ex11.lab.audit.v1

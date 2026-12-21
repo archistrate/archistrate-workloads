@@ -26,8 +26,17 @@ asked, on the compacted `ex11.lab.control.v1`) next to its status (what it appli
 the Git defaults with a tombstone; viewers see it read-only. The settings survive pod restarts, because every
 component, and the BFF, re-reads both compacted topics from the start.
 
+**What it adds (K.4a):** two consumers and the **lake**. `lake-sink` writes trades as Parquet to RustFS
+(`s3://ex-11-kafka-markets/raw/<topic>/date=/hour=/<partition>-<first>-<last>.parquet`) and commits an offset only
+after its batch is uploaded. Its batches close on an offset count or a record-timestamp window, never on wall-clock
+time, so a crash replays and overwrites the same objects: at-least-once delivery, an effectively exactly-once lake.
+`market-auditor` reads trades, quotes and bars from the start of the simulated day and counts missing seqs,
+duplicates, reordering, poison and broken bars, plus end-to-end latency. Both get a Lab panel (pause is not stop:
+the partitions stay, the lag grows), and the console's **Lake** page shows each partition's coverage next to the
+sink's committed offsets and previews any Parquet file.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
-console (K.2–K.3b), the lake sink, auditor and lab consumers (K.4), Spark (K.5), the experiments (K.6) and ClickHouse
+console (K.2–K.3b), the lake sink and auditor (K.4a) and lab consumers (K.4b), Spark (K.5), the experiments (K.6) and ClickHouse
 (K.7).
 
 | Layer | Where |
@@ -41,6 +50,8 @@ console (K.2–K.3b), the lake sink, auditor and lab consumers (K.4), Spark (K.5
 flowchart LR
   subgraph EX[ex-11-kafka-markets, platform-owned]
     SIM[market-sim-0<br/>StatefulSet]
+    SINK[lake-sink-0<br/>StatefulSet]
+    AUD[market-auditor-0<br/>StatefulSet]
     LAB[ex11-lab Jobs<br/>deploy / verify / teardown]
     CA[Secret kafka-cluster-ca<br/>ESO copy]
   end
@@ -48,16 +59,22 @@ flowchart LR
     T[(ex11.markets.trades/quotes/instruments.v1)]
     C[(ex11.lab.control.v1 / state.v1 / events.v1)]
   end
-  KC[Keycloak realm platform<br/>4 clients, one per component]
+  KC[Keycloak realm platform<br/>5 clients, one per component]
   S3[(RustFS bucket ex-11-kafka-markets)]
   SIM -- OAUTHBEARER --> T
   SIM -- spec in, status + checkpoint out --> C
+  T --> SINK -- Parquet, web identity --> S3
+  T --> AUD
+  SINK & AUD -- spec in, status out --> C
   LAB -- probes as each identity --> K
   SIM & LAB -. client credentials .-> KC
   LAB -. rc pod, root keys .-> S3
   GW[kgateway<br/>kafka-lab.kind.archistrate.dev] --> OP[oauth2-proxy<br/>kafka-viewer / kafka-admin] --> CON[kafka-console<br/>BFF + SPA]
   CON -- metadata, configs, watermarks --> K
   CON -. sizes, rates, quorum .-> PROM[(Prometheus<br/>platform P8)]
+  CON -- lake browser, read-only --> S3
+  CON -- /report --> AUD
+  PROM -. PodMonitor ex11-lab .-> SINK & AUD
 ```
 
 ## The generator
@@ -97,7 +114,7 @@ that is the `oauth` listener through kgateway (`kafka-oauth.kind.archistrate.dev
 (`kubectl -n ex-11-kafka-markets get secret kafka-client-market-sim`). Use `--instance` with another name, so its
 checkpoint doesn't collide with the in-cluster `market-sim-0`.
 
-## The console (K.2a, K.2b, K.3a, K.3b)
+## The console (K.2a, K.2b, K.3a, K.3b, K.4a)
 
 **Cluster** area, for every signed-in user:
 * **Cluster:** id, Kafka and Strimzi versions, the **active controller** (the KRaft quorum leader), brokers with
@@ -157,12 +174,34 @@ the append-only audit topic, empty groups only), and the role.
 * **Presets:** `default` (universe, speed and rate back to the Git defaults), `small-fast` (22 instruments at 60×),
   `burst` (10× the default rate). **Reset** writes a **tombstone** on the component's key, so compaction keeps only it
   and every field is the Git default; its generation rides in the `ex11_generation` header.
+* **Consumer: lake-sink** (K.4a): **Pause / Resume** flips `running` (`pause()` on every partition: the sink stays in
+  its group, no rebalance, and its lag grows). `max_records` and `rotate_s` (the batch boundaries) apply at the
+  next batch and need the typed confirmation: a replay across the change would cut other batches. `upload_delay_ms`
+  and `upload_queue` apply live (a full queue pauses the partitions: backpressure); `quotes`, `group_protocol`
+  and `assignor` rebuild the consumer (a rebalance). Presets `default`, `fast-batches` (30 s), `slow-sink` (B4).
+  The panel lists each partition's position, committed offset, high watermark, lag and open batch.
+* **Consumer: market-auditor** (K.4a): **Pause / Resume**, and **Reset the view to the start of the simulated day**
+  (writes `reset_view`). The panel shows its report: records, keys, missing, duplicates, reordered, baselines,
+  poison, broken bars and latency per topic, and the last anomalies.
 * **Platform (read-only):** Cruise Control (switched by a platform script, P9, because it rolls the shared brokers),
-  Kafka Exporter and the metrics reporter.
+  Kafka Exporter, the metrics reporter, and whether Prometheus scrapes the lab's consumers (PodMonitor `ex11-lab`).
 * Changes that disrupt the data (`universe`, `seed`, `delivery`, `partitioner`, `key_mode`, and a preset or reset
   that changes them) need the component's name typed as a confirmation. The BFF resolves each change with
   `market-sim`'s own rules (`acks` 0/1 only without idempotence), writes the next `generation`, and audits it as
   `lab-update`, `lab-preset` or `lab-reset` on target `lab/market-sim`.
+
+**Lake** page (K.4a, every signed-in user; read with the console's own read-only web identity, RustFS policy
+`kafka-console *:ro`):
+* **Coverage** of trades (or quotes) per partition: batches, objects, size, the offsets the lake covers, the group
+  `ex11.lake-sink`'s committed offset, the log's watermarks, and three things a correct lake never has: gaps,
+  overlapping batches, and offsets committed but in no object (loss). The open batch (committed → log end) isn't in
+  the lake yet: it closes at the first record of the next window.
+* **Objects:** the bucket by prefix (`raw/<topic>/date=…/hour=…/`), and a **Parquet preview** of any object: rows, row
+  groups, compression, the columns with their logical types (`price` is `DECIMAL(18,4)`), the key-value metadata
+  naming the batch's topic, partition and offsets, and the first 20 rows.
+
+The same objects show in the RustFS console (`https://rustfs.kind.archistrate.dev`, bucket `ex-11-kafka-markets`)
+for members of `rustfs-viewers`/`rustfs-admins`.
 
 Kafka has no API for replica sizes or the quorum that librdkafka speaks, so those come from Prometheus (platform P8:
 Strimzi Metrics Reporter + Kafka Exporter). Its series carry the topic as `ex11_markets_trades_v1`: the reporter
@@ -192,7 +231,7 @@ examples/11-kafka-markets/verify.sh
 examples/11-kafka-markets/teardown.sh
 ```
 
-`deploy.sh` generates the four Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
+`deploy.sh` generates the five Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
 the `KafkaTopic`s, `KafkaUser`s and `KeycloakOIDCClient`s), creates the RustFS bucket and per-ServiceAccount policies,
 writes the first control record (`EX11_UNIVERSE`, `EX11_SPEED`, `EX11_RATE`, `EX11_SEED`), then lets Argo CD sync
 `manifests/`. For the console it also generates the sign-in client's and oauth2-proxy's cookie secrets, applies the
@@ -212,12 +251,13 @@ lab console-bff control --delete   # a tombstone: back to the Git defaults
 ```text
 ==> Positive checks
   ok   Application ex-11-kafka-markets is Synced/Healthy in project examples
-  ok   StatefulSet, Deployments, HTTPRoute, ServiceAccount, ExternalSecret and NetworkPolicy are tracked by ex-11-kafka-markets
+  ok   StatefulSets, Deployments, HTTPRoute, ServiceAccount, ExternalSecret, NetworkPolicy and PodMonitor are tracked by ex-11-kafka-markets
   ok   market-sim-0 is ready
+  ok   lake-sink-0 and market-auditor-0 are ready
   ok   kafka-console and its oauth2-proxy are ready
   ok   the Strimzi cluster CA was copied into ex-11-kafka-markets by ESO
   ok   10 KafkaTopics are Ready
-  ok   4 KafkaUsers are Ready
+  ok   5 KafkaUsers are Ready
   ok   RustFS bucket ex-11-kafka-markets and the 3 ServiceAccount policies exist
   ok   the schema fixtures pass and fail as labelled
   ok   offsets advance on every partition of ex11.markets.trades.v1 and ex11.markets.quotes.v1 (as ex-11-kafka-markets-lab)
@@ -256,7 +296,7 @@ lab console-bff control --delete   # a tombstone: back to the Git defaults
   ok   viewer: ex11.lab.verify.consumer (consumer, KIP-848) has lag on each of the 6 partitions of ex11.markets.trades.v1, all assigned
   ok   viewer: ex11.lab.verify.classic's lag history from Kafka Exporter (Prometheus), per partition
   ok   viewer: ex11.markets.trades.v1's schema is trade.v1, served from Git
-  ok   viewer: ACLs: market-sim writes and the auditor reads ex11.markets.trades.v1; the 4 ex11 KafkaUsers are listed
+  ok   viewer: ACLs: market-sim writes and the auditor reads ex11.markets.trades.v1; the 5 ex11 KafkaUsers are listed
   ok   the admin (ex-11-kafka-markets-admin) signs in and is kafka-admin
 ==> Console (K.3a): admin actions on a scratch topic and a group, each in ex11.lab.audit.v1
   ok   admin: creates scratch topic ex11.scratch.verify.k3a-<run> (3 partitions, retention.bytes 4 MiB, 4 MiB segments)
@@ -290,6 +330,29 @@ lab console-bff control --delete   # a tombstone: back to the Git defaults
   ok   admin: reset to the Git defaults (a tombstone; refused without the confirmation first): nothing pending
   ok   admin: the deploy's spec is restored
   ok   every Lab change of this run is in ex11.lab.audit.v1 (lab-update, lab-preset, lab-reset ok; the refusals denied or error)
+==> Console (K.4a): lake-sink, market-auditor and the lake
+  ok   viewer: the Lab shows lake-sink (group ex11.lake-sink, 6 partitions) and the auditor (assign, 15 partitions) running, in sync
+  ok   Prometheus scrapes lake-sink-0 and market-auditor-0 (PodMonitor ex11-lab)
+  ok   viewer: pausing lake-sink is refused (403)
+  ok   admin: lake-sink's rotate_s needs the typed confirmation (400), then a batch per 20 s of record time
+  ok   market-sim produces (a simulated day, not the night)
+  ok   Parquet lands for every partition of ex11.markets.trades.v1; the console's coverage has no gaps, overlaps or committed offsets outside the lake
+  ok   the objects are in RustFS (rc ls with the root keys)
+  ok   viewer: a Parquet preview (DECIMAL(18,4) prices, the batch's offsets in the metadata, rows inside the batch)
+  ok   viewer: the preview of a missing object is not found (404)
+  ok   market-sim produces (a simulated day, not the night)
+  ok   lake-sink killed mid-batch (kill -9) replays from its committed offsets: no gap, no overlapping object, nothing committed outside the lake
+  ok   the auditor is clean: no missing seq, no duplicates, no broken bars on ex11.markets.trades.v1 and ex11.markets.quotes.v1
+  ok   market-sim produces (a simulated day, not the night)
+  ok   admin: pausing lake-sink keeps its partitions (one member, commits frozen) and its group lag grows
+  ok   admin: resuming lake-sink drains the lag (every partition commits past its log end at the resume)
+  ok   admin: pausing the auditor stops its counts
+  ok   admin: resuming the auditor audits again
+  ok   admin: an auditor view reset rebuilds from the start of the simulated day, still clean
+  ok   admin: lake-sink and the auditor reset to the Git defaults (the sink's needs the confirmation)
+  ok   every Lab change of lake-sink and the auditor is in ex11.lab.audit.v1 (ok, denied, error)
+  ok   after all of it the lake is still clean
+  ok   after all of it the auditor is still clean
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
   ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
@@ -311,7 +374,9 @@ groups `ex11.lab.verify.classic` and `ex11.lab.verify.consumer` for 120 s (verif
 Exporter's lag reaches Prometheus at its scrape interval. The K.3a checks add about a minute: a third reader holds
 `ex11.lab.verify.reset-<run>` for 45 s so the reset is first refused, then allowed once the group is empty. `<run>` is
 the run's Unix time, so each run's audit records are told apart. The K.3b checks add 1–2 minutes: they restart
-`market-sim-0` and the BFF, and end by writing the deploy's spec back.
+`market-sim-0` and the BFF, and end by writing the deploy's spec back. The K.4a checks add 5–15 minutes: the sink's
+first batch keeps the 300 s rotation it opened with, the crash and pause checks wait for new batches, and three
+checks wait out the night between simulated days (up to 6 minutes) because no batch closes without new records.
 
 ## Identities
 
@@ -319,7 +384,8 @@ the run's Unix time, so each run's audit records are told apart. The K.3b checks
 |---|---|---|
 | market-sim | `ex-11-kafka-markets-market-sim` | the stream; a negative check |
 | console BFF | `ex-11-kafka-markets-console-bff` | the console's Kafka reads (metadata, records, tails, groups) and admin actions (scratch topics, delete records, offset resets, the audit trail); the Lab area's control records (and the first one, from `deploy.sh`); teardown's cleanup and proof |
-| auditor | `ex-11-kafka-markets-auditor` | a negative check (read-only identity writing) |
+| auditor | `ex-11-kafka-markets-auditor` | `market-auditor` (reads trades, quotes, bars and instruments; reader group `ex11.auditor.reader`); a negative check (read-only identity writing) |
+| lake-sink | `ex-11-kafka-markets-lake-sink` | `lake-sink` (group `ex11.lake-sink`, static membership; writes the DLQs); S3 by web identity as ServiceAccount `lake-sink` (RustFS policy `raw/` read-write) |
 | ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
 
 The console's **sign-in** client `ex-11-kafka-markets-console` is separate: oauth2-proxy runs the authorization-code
@@ -333,7 +399,7 @@ never join or commit, so no group is left behind.
 
 ## Images
 
-[images.yaml](images.yaml) declares two images and their input paths: `services` (`market-sim`, `ex11-lab`) and
+[images.yaml](images.yaml) declares two images and their input paths: `services` (`market-sim`, `ex11-lab`, `lake-sink`, `market-auditor`) and
 `kafka-console` (the BFF + the built SPA; UI-only changes retag only this one). A branch push builds them natively for
 amd64 and arm64 (`.github/workflows/images.yml`) under `inputs-<hash>`, reusing the cached dependency layers
 (cargo-chef, `npm ci`; ADR 0002 decision 9: about 2 minutes per architecture once warm); then pin them:
@@ -350,11 +416,13 @@ the npm packages in the SPA bundle, gated by `console/scripts/licenses.mjs`).
 
 Examples run on kind only. The EKS analogs: the `internal` listener and Keycloak tokens → the same (or MSK IAM);
 the Strimzi CA copy by ESO → the same; the RustFS bucket and policies by `rc` with root keys → an S3 bucket and an
-IAM role per ServiceAccount (Pod Identity) from tenant grants (Phase 1); KafkaTopics/KafkaUsers applied by script →
+IAM role per ServiceAccount (Pod Identity) from tenant grants (Phase 1); the injected STS web identity that lake-sink
+and the console use → IRSA/Pod Identity, with the same SDK default chain and no code change; KafkaTopics/KafkaUsers applied by script →
 tenant claims (Phase 1).
 
 ## Known residue
 
 Transactional ids (`ex11.market-sim.*`) expire on the brokers after `transactional.id.expiration.ms` (7 days); they
-can't be listed or deleted without cluster admin rights. The namespace and its Spark `spark` ServiceAccount are
+can't be listed or deleted without cluster admin rights. A record lake-sink sent to a DLQ is sent again when its batch
+is replayed (at-least-once); the DLQs are deleted with the topics. The namespace and its Spark `spark` ServiceAccount are
 platform-owned and stay.
