@@ -530,6 +530,7 @@ lab_until() { # <seconds> <jq predicate on ms>: poll the Lab view
     sleep 2
   done
   printf '    not reached in %ss: %s\n' "$1" "$(jq -c '{generation, control, instances}' <<<"$m" 2>/dev/null | head -c 600)" >&2
+  ms >/dev/null || true # on failure, api prints the HTTP status and body
   return 1
 }
 IN_SYNC='.instances[0].in_sync and .instances[0].age_s < 30'
@@ -597,6 +598,8 @@ lab_restores() { # the deploy's spec again, as the next generation
 lab_audited() { # this run's Lab records in the audit topic
   local a
   a="$(api viewer "/topics/$AUDIT/messages?timestamp=$LAB_T0&limit=500&filter=lab/market-sim")" || return 1
+  printf '    scanned %s of %s, incomplete %s, ranges %s\n' "$(jq .scanned <<<"$a")" "$(jq .scan_limit <<<"$a")" \
+    "$(jq .incomplete <<<"$a")" "$(jq -c '.ranges' <<<"$a")" >&2
   printf '    %s Lab records: %s\n' "$(jq '.records | length' <<<"$a")" \
     "$(jq -c '[.records[].value.data | "\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
   jq -e --arg admin "$(console_user admin)" --arg viewer "$(console_user viewer)" '
@@ -867,5 +870,8 @@ check "both group readers ran to the end and left their groups" groups_finished
 check "the verification groups are deleted (as $(client_id console-bff))" \
   quiet_lab console-bff cleanup --groups ex11.lab.verify. --topics ex11.scratch.verify.
 
-if (( failures )); then ex_die "$failures check(s) failed."; fi
+if (( failures )); then
+  kubectl -n "$EX_NAMESPACE" get pods -o custom-columns='POD:.metadata.name,RESTARTS:.status.containerStatuses[0].restartCount,LAST:.status.containerStatuses[0].lastState.terminated.reason,STARTED:.status.startTime' >&2 || true
+  ex_die "$failures check(s) failed."
+fi
 ex_log "All checks passed."
