@@ -17,4 +17,6 @@ resources:
   - network-policies.yaml
 images:
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
-    digest: sha256:20f2e71df24c755ffa2b6dcc24954934e4271aee793a196e8089dd28fda9c72d
+    digest: sha256:4f152dd1dda0216cd80340b5a1a13b5c118803f0151405c0af18151325f5fa8e
+  - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/kafka-console
+    digest: sha256:9ae08fda2cb5732bc13260c4f697329711af26d05077b16bb68364383c1f835e
