@@ -244,14 +244,23 @@ fn system_bundle() -> Option<PathBuf> {
 /// kind the endpoint is signed either by Let's Encrypt (system store) or by the
 /// per-machine local CA, so with extras this writes a bundle of both into the
 /// temp dir. `None` when there is nothing to trust explicitly.
+///
+/// Every client of a process calls this, while librdkafka threads of the clients
+/// made before may be reading the file: it is written beside and renamed into
+/// place, so a reader never sees it half-written (K.4a: lake-sink's five clients
+/// hit "error adding trust anchors" and one failed token fetch).
 fn https_ca_bundle(extra: &[PathBuf]) -> Result<Option<PathBuf>> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let system = system_bundle();
     if extra.is_empty() {
         return Ok(system);
     }
-    let path = std::env::temp_dir().join(format!("ex11-https-ca-{}.pem", std::process::id()));
+    let pid = std::process::id();
+    let path = std::env::temp_dir().join(format!("ex11-https-ca-{pid}.pem"));
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("ex11-https-ca-{pid}.pem.{n}"));
     let mut out =
-        std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        std::fs::File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
     if let Some(system) = system {
         out.write_all(&std::fs::read(system)?)?;
         out.write_all(b"\n")?;
@@ -261,5 +270,41 @@ fn https_ca_bundle(extra: &[PathBuf]) -> Result<Option<PathBuf>> {
         out.write_all(&pem)?;
         out.write_all(b"\n")?;
     }
+    out.sync_all()?;
+    drop(out);
+    std::fs::rename(&tmp, &path).with_context(|| format!("renaming to {}", path.display()))?;
     Ok(Some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ca_bundle_is_never_read_half_written() {
+        let dir = std::env::temp_dir().join(format!("ex11-ca-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let extra = dir.join("extra.pem");
+        let pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".repeat(200);
+        std::fs::write(&extra, &pem).unwrap();
+        let expected = std::fs::read(https_ca_bundle(&[extra.clone()]).unwrap().unwrap()).unwrap();
+        let path = https_ca_bundle(&[extra.clone()]).unwrap().unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let extra = extra.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..50 {
+                        https_ca_bundle(&[extra.clone()]).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..500 {
+            assert_eq!(std::fs::read(&path).unwrap(), expected);
+        }
+        for w in writers {
+            w.join().unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
