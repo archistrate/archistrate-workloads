@@ -20,10 +20,13 @@ xp_param "Producer" "$PACE events/s for $FOR_S s"
 xp_param "Consumer" "lab-consumer-0, $DELAY_MS ms per record (≈ $((1000 / DELAY_MS))/s), auto-commit every 1 s; paused at the end"
 
 xp_idle 0
+xp_market_day $(( FOR_S + 180 )) # the live topic is the contrast
 xp_topic "" 3; TOPIC="$XP_TOPIC"
 GROUP="ex11.lab-consumer.$XP_SLUG"
 xp_consumer 0 "{\"state\":\"running\",\"topic\":\"$TOPIC\",\"group\":\"$GROUP\",\"processing_delay_ms\":$DELAY_MS,\"auto_commit_ms\":1000}" || ex_die "starting lab-consumer-0 failed."
 xp_members "$GROUP" 1 || ex_die "lab-consumer-0 got no partitions."
+latency() { xp_get /auditor/report ".topics[\"$XP_TRADES\"].latency | {count, buckets}"; }
+xp_value latency_from "$(latency)"
 xp_step "The consumer waits; produce $PACE/s for $FOR_S s"
 xp_publish_start "" "$TOPIC" $((PACE * FOR_S)) "{\"seed\":42,\"pace\":$PACE,\"linger_ms\":50}"
 sleep $(( FOR_S - 8 ))
@@ -42,7 +45,11 @@ xp_step "Paused: nothing moves; wait for two scrapes of Kafka Exporter"
 sleep 100
 xp_value paused "$(xp_get "/groups/$GROUP" '{admin: ([.partitions[] | {key: (.partition | tostring), value: .lag}] | from_entries),
   exporter: ([.history.partitions[] | {key: (.partition | tostring), value: (.points | last | last | tonumber)}] | from_entries)}')"
-xp_value auditor "$(xp_get /auditor/report "{p50_s: .topics[\"$XP_TRADES\"].latency.p50_s, p99_s: .topics[\"$XP_TRADES\"].latency.p99_s}")"
+xp_value latency_to "$(latency)"
+# Of the trades of this run only: the auditor's histogram counts since it started, restarts of others included.
+xp_value auditor "$(xp_jq '. as $e | [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300] as $le | (.latency_to.count - .latency_from.count) as $n
+  | def q($q): if $n <= 0 then null else first((range($le | length) | select($e.latency_to.buckets[.] - $e.latency_from.buckets[.] >= $q * $n) | $le[.]), null) end;
+  {trades: $n, p50_s: q(0.5), p99_s: q(0.99)} | tojson')"
 xp_value lake_sink "$(xp_group ex11.lake-sink '{lag: ([.partitions[] | .log_end - (.committed // 0)] | add)}')"
 
 xp_jq '"| Source | While it fell behind | Paused |", "|---|---|---|",
@@ -56,7 +63,7 @@ xp_check "at rest the Admin API and Kafka Exporter give the same lag on every pa
 xp_check "the age of the next record is about lag ÷ rate (within a quarter or 3 s)" \
   '.moving | .age_s != null and ((.age_s - .lag_over_rate_s) | fabs) <= ([3, .lag_over_rate_s / 4] | max)' '.moving | "\(.age_s) s and \(.lag_over_rate_s) s"'
 xp_check "lag isn't latency: the auditor is seconds behind at most, next to a sink with hundreds of uncommitted records" \
-  '.auditor.p99_s <= 5 and .lake_sink.lag > 100' '{auditor_p99_s: .auditor.p99_s, sink_lag: .lake_sink.lag}'
+  '.auditor.p99_s != null and .auditor.p99_s <= 5 and .lake_sink.lag > 100' '{auditor_p99_s: .auditor.p99_s, sink_lag: .lake_sink.lag}'
 
 xp_why "Which of the three would you alert on for a service with a freshness target of 10 s? Which one works for a consumer that never commits (the auditor, Spark)?"
 xp_takeaway "alert on lag in time, not in records, and on its trend; for consumers that commit rarely or never, measure freshness at the output."
