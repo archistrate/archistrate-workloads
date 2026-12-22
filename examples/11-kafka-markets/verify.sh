@@ -413,10 +413,21 @@ RUN="$(date +%s)"
 S="ex11.scratch.verify.k3a-$RUN"
 G_RESET="ex11.lab.verify.reset-$RUN"
 api_send() { # <role> <method> <path> <json> [extra curl args...]: through oauth2-proxy; the body in $JAR_DIR/send, the status on stdout
-  local role="$1" method="$2" path="$3" data="$4"; shift 4
-  _ex_oidc_curl -c "$JAR_DIR/$role" -b "$JAR_DIR/$role" -X "$method" -H 'Accept: application/json' \
-    -H 'Content-Type: application/json' "$@" --data "$data" -o "$JAR_DIR/send" -w '%{http_code}\n' \
-    "$EX11_CONSOLE_URL/api$path" || echo 000
+  local role="$1" method="$2" path="$3" data="$4" out status sent try; shift 4
+  # Retried only if the request was never sent (no connection to the remote kind host), so it is never applied twice.
+  for try in 1 2 3; do
+    rm -f "$JAR_DIR/send"
+    out="$(_ex_oidc_curl -c "$JAR_DIR/$role" -b "$JAR_DIR/$role" -X "$method" -H 'Accept: application/json' \
+      -H 'Content-Type: application/json' "$@" --data "$data" -o "$JAR_DIR/send" -w '%{http_code} %{size_request}\n' \
+      "$EX11_CONSOLE_URL/api$path" || true)"
+    out="${out##*$'\n'}"
+    status="${out%% *}" sent="${out##* }"
+    [[ -n "$status" ]] || status=000
+    [[ "$status" == 000 && "${sent:-0}" == 0 ]] || break
+    printf '    %s /api%s as %s: no connection (attempt %s of 3)\n' "$method" "$path" "$role" "$try" >&2
+    sleep 5
+  done
+  printf '%s\n' "$status"
 }
 sends() { # <role> <expected status> <method> <path> <json> [jq predicate on the answer]
   local got
@@ -899,9 +910,9 @@ labc_refusals() { # a viewer; an instance beyond the 8; a group outside the ACL 
     && sends viewer 403 POST /lab/runs '{"spec":{"count":10,"target":"ex11.markets.trades.v1"}}'
 }
 G6_GROUP=""
-g6() { # <variant>: a short G6 (20,000 events, the action at t = 12 s, the restart at t = 24 s)
+g6() { # <variant> [G6.sh flags]: a short G6 (20,000 events, the action at t = 12 s, the restart at t = 24 s)
   local summary runs
-  "$EX_DIR/experiments/G6.sh" --variant "$1" --count 20000 --stop-at 12 --restart-at 24 --timeout 240 || return 1
+  "$EX_DIR/experiments/G6.sh" --variant "$1" --count 20000 --stop-at 12 --restart-at 24 --timeout 240 "${@:2}" || return 1
   runs=("$EX_DIR"/experiments/results/G6/*.json) # named by UTC: the last is this run's
   summary="${runs[-1]}"
   printf '    %s\n' "$(jq -c '{variant, group, duplicates, gaps, moved_by_action, reassignment_s}' "$summary")" >&2
@@ -926,6 +937,13 @@ evidence_view() {
   e="$(api viewer "/lab/evidence?group=$G6_GROUP")" || return 1
   printf '    %s\n' "$(jq -c '.evidence | {topic, covered, duplicates, gaps, moved}' <<<"$e")" >&2
   jq -e '.complete and .evidence.gaps == 0 and .evidence.covered == 20000 and (.evidence.partitions | length) == 6' <<<"$e" >/dev/null
+}
+g6_reset() { # what G6.sh does without --keep: -0 and -1 back to the shared spec (the topic goes in the cleanup below)
+  local i
+  sends admin 200 DELETE "$LABC/instances/0" '{}' '.reset' && sends admin 200 DELETE "$LABC/instances/1" '{}' '.reset' \
+    || return 1
+  for i in {1..15}; do labc_idle 2>/dev/null && return 0; sleep 2; done
+  return 1
 }
 brokers_view() {
   local b
@@ -953,9 +971,10 @@ check "viewer: the Lab shows 8 lab consumers, each stopped and in sync" labc_idl
 check "the BFF refuses a viewer, instance 8, a group outside ex11.lab-consumer. and a run into a missing topic" labc_refusals
 check "G6 (stop, 20,000 events): -1's 3 partitions move to -0 and back, about 0 duplicates, no gap" g6 stop
 check "G6 (a static member crashes and returns within the session timeout): no move, duplicates within one auto-commit interval, no gap" \
-  g6 static
+  g6 static --keep
 check "viewer: the group's timeline (joined, assigned, processed, crashed) with the Lab's actions marked" timeline_view
 check "viewer: the group's evidence: 20,000 offsets on 6 partitions, no gap" evidence_view
+check "admin: lab-consumer-0 and -1 reset to the shared spec" g6_reset
 check "viewer: the brokers panel: 3 brokers, every ex11 partition led and fully replicated" brokers_view
 check "viewer: the 8 lab consumers are stopped again" labc_idle
 check "every lab-consumer and run change is in $AUDIT (ok, denied, error)" labc_audited

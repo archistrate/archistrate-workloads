@@ -71,6 +71,13 @@ g6_cleanup() {
     xp_consumer_reset 0 >/dev/null 2>&1 || true
     xp_consumer_reset 1 >/dev/null 2>&1 || true
     (( created_topic )) && { xp_topic_delete "$TOPIC" >/dev/null 2>&1 || true; }
+    # Leave the Lab idle: the next run (a sweep) checks that -0 and -1 are stopped.
+    for _ in {1..15}; do
+      [[ "$(xp_get /lab '[.components[] | select(.name == "lab-consumer") | .instances[]
+        | select(.ordinal < 2 and .in_sync and (.phase == "stopped" or .phase == "crashed"))] | length' 2>/dev/null)" == 2 ]] \
+        && break
+      sleep 2
+    done
   fi
   xp_cleanup
 }
@@ -155,7 +162,7 @@ JQ_T='def ms: (.[0:19] + "Z" | fromdateiso8601) * 1000 + (.[20:23] | tonumber);
       def t($t0): ((ms - ($t0 | ms)) / 1000 * 10 | round / 10);'
 
 rate=0; (( DELAY_MS > 0 )) && rate=$((1000 / DELAY_MS))
-summary="$(jq -c --arg v "$VARIANT" --argjson count "$COUNT" --argjson rate "$rate" --argjson ac "$AUTO_COMMIT_MS" \
+summary="$(jq -c --arg v "$VARIANT" --arg proto "$PROTOCOL" --argjson count "$COUNT" --argjson rate "$rate" --argjson ac "$AUTO_COMMIT_MS" \
   --slurpfile tls "$XP_JAR/timeline.json" "$JQ_T"'
   .evidence as $e
   | $tls[0] as $tl
@@ -163,13 +170,15 @@ summary="$(jq -c --arg v "$VARIANT" --argjson count "$COUNT" --argjson rate "$ra
   # About 0 after a stop or a pause; after a crash, at most one auto-commit interval (+1 s of batch) of work.
   | (if $v == "stop" or $v == "pause" then ([10, ($count / 1000 | floor)] | max)
      else (($ac / 1000 + 1) * $rate) end) as $bound
-  # Moves the action caused (not the initial hand-over or the restart, which are revokes).
-  | [$e.partitions[] | .partition as $p | .moves[] | select(.from != .to and .released_by != "revoked") | . + {partition: $p}] as $acted
-  | {variant: $v, group: $e.group, topic: $e.topic, published: $count, processed: $e.records, covered: $e.covered,
+  # Partitions the action released (not the initial hand-over or the restart, which are revokes). A crashed
+  # A crashed member can get its partitions back once its session expires: released, but not moved.
+  | [$e.partitions[] | .partition as $p | .moves[] | select(.released_by != "revoked") | . + {partition: $p}] as $released
+  | [$released[] | select(.from != .to)] as $acted
+  | {variant: $v, protocol: $proto, group: $e.group, topic: $e.topic, published: $count, processed: $e.records, covered: $e.covered,
      duplicates: $e.duplicates, gaps: $e.gaps, moved: $e.moved,
      moved_by_action: ([$acted[].partition] | unique), complete: .complete,
      crashed_at: ($crash.at // null),
-     reassignment_s: ([$acted[].seconds] | if length > 0 then max else null end),
+     reassignment_s: ([$released[].seconds] | if length > 0 then max else null end),
      # The duplicates are the work done after the last commit, in seconds at one instance rate.
      duplicates_as_seconds: (if $rate > 0 then ($e.duplicates / $rate * 10 | round / 10) else null end),
      duplicates_bound: $bound, rate_per_instance: $rate,

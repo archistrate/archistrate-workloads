@@ -1039,6 +1039,13 @@ equivalent, and LAB.md points that out.
   samples (the console's group view every 2 s), a sparkline per partition, and a `.json` summary that `verify.sh`
   asserts on. Times from the timeline are the cluster's and the script's steps the workstation's, each counted from
   the consumers' start, because kind's VM clock drifts (K.4a).
+* **Found in the verify (K.4b).** The VM clock doesn't just drift, it steps when it resyncs: one run's steps at
+  t = 30 s and 60 s landed on the timeline at 43.6 s and 73.6 s (the clock was 14 s behind at the publish and under
+  1 s behind at the action). A timeline duration that spans a step is off by up to that much, so K.6 compares
+  reassignment times across runs, not against the session timeout to the second. The summary's `reassignment_s`
+  counts every partition the action released, including those a crashed member got back once its session expired
+  (no move between instances, but the outage). Connections to the Mac's gateway stall now and then: the scripts
+  retry a GET, and a PATCH, POST or DELETE only when curl sent no request bytes, so an action is never applied twice.
 
 **Worked example: G6, stop one of two consumers** (the owner's scenario; built in K.4, so the levers are proven
 before K.6):

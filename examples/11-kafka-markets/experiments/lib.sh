@@ -88,12 +88,20 @@ xp_get() { # <path> [jq filter]
   jq -er "${2:-.}" "$XP_JAR/body"
 }
 
-xp_send() { # <method> <path> <json>
-  local status
-  status="$(_ex_oidc_curl -c "$XP_JAR/admin" -b "$XP_JAR/admin" -X "$1" -H 'Accept: application/json' \
-    -H 'Content-Type: application/json' -H 'X-Requested-By: kafka-console' --data "$3" \
-    -o "$XP_JAR/sent" -w '%{http_code}\n' "$EX11_CONSOLE_URL/api$2" || echo 000)"
-  status="${status##*$'\n'}"
+xp_send() { # <method> <path> <json>: retried only if the request was never sent (no connection to the gateway)
+  local out status sent try
+  for try in 1 2 3; do
+    rm -f "$XP_JAR/sent"
+    out="$(_ex_oidc_curl -c "$XP_JAR/admin" -b "$XP_JAR/admin" -X "$1" -H 'Accept: application/json' \
+      -H 'Content-Type: application/json' -H 'X-Requested-By: kafka-console' --data "$3" \
+      -o "$XP_JAR/sent" -w '%{http_code} %{size_request}\n' "$EX11_CONSOLE_URL/api$2" || true)"
+    out="${out##*$'\n'}"
+    status="${out%% *}" sent="${out##* }"
+    [[ -n "$status" ]] || status=000
+    [[ "$status" == 000 && "${sent:-0}" == 0 ]] || break
+    printf '    %s /api%s: no connection (attempt %s of 3)\n' "$1" "$2" "$try" >&2
+    sleep 3
+  done
   XP_SENT="$(cat "$XP_JAR/sent" 2>/dev/null || true)"
   [[ "$status" == 2* ]] || { printf '    %s /api%s: HTTP %s %s\n' "$1" "$2" "$status" "${XP_SENT:0:300}" >&2; return 1; }
 }
