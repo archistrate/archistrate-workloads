@@ -1,0 +1,11 @@
+{
+  "component": "lab-consumer",
+  "instance": "lab-consumer-1",
+  "updated_at": "2026-12-21T18:00:31.000000Z",
+  "kind": "status",
+  "observed_generation": 9,
+  "phase": "crashed",
+  "effective": {"state": "crashed", "group": "ex11.lab-consumer.g6-20261221t180000z"},
+  "crashed_generation": 9,
+  "message": "crashed as asked at generation 9 (exit 137, without leaving the group)"
+}

@@ -19,7 +19,7 @@
   "$defs": {
     "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"},
     "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
-    "phase": {"enum": ["starting", "running", "night", "stopped", "paused", "done", "failed", "cancelled", "error"]},
+    "phase": {"enum": ["starting", "running", "night", "stopped", "paused", "crashed", "done", "failed", "cancelled", "error"]},
     "position": {
       "type": "object",
       "required": ["sim_date", "step"],
@@ -54,6 +54,8 @@
         },
         "pending": {"type": "object"},
         "message": {"type": "string", "maxLength": 1024},
+        "crashed_generation": {"type": "integer", "minimum": 0,
+                               "description": "A lab consumer's one-shot crash, done at this generation (written before acting, so a restart never repeats it)."},
         "consumer": {
           "type": "object",
           "description": "Consumers (K.4+): their group, partitions, lag and counters.",

@@ -3,7 +3,7 @@
 #   kafka-console-oauth2-proxy :4180 <- kgateway-system (the edge route)
 #   kafka-console              :8080 <- kafka-console-oauth2-proxy only
 #   market-auditor             :8080 <- kafka-console (/report) and Prometheus
-#   lake-sink                  :8080 <- Prometheus
+#   lake-sink, lab-consumer-*  :8080 <- Prometheus
 # Later steps add Spark driver/executor traffic.
 # Egress stays open: Kafka, Keycloak, RustFS and Prometheus admit this
 # namespace by name (platform ADR 0010) and authorize per identity.

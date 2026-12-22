@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::http::StatusCode;
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use tower_http::services::{ServeDir, ServeFile};
 
 fn var(name: &str) -> Option<String> {
@@ -179,8 +179,18 @@ async fn main() -> Result<()> {
         .route("/schemas/{name}", get(api::schema))
         .route("/acls", get(api::acls))
         .route("/lab", get(lab::overview))
+        .route("/lab/runs", post(lab::run_start))
+        .route("/lab/runs/{id}", delete(lab::run_cancel))
+        .route("/lab/timeline", get(lab::timeline))
+        .route("/lab/evidence", get(lab::evidence))
+        .route("/lab/brokers", get(lab::brokers))
+        .route("/lab/markers", post(lab::marker))
         .route("/lab/{component}", patch(lab::update).delete(lab::reset))
         .route("/lab/{component}/presets/{preset}", post(lab::preset))
+        .route(
+            "/lab/{component}/instances/{n}",
+            patch(lab::instance_update).delete(lab::instance_reset),
+        )
         .route("/lake", get(lake::list))
         .route("/lake/coverage", get(lake::coverage))
         .route("/lake/object", get(lake::object))

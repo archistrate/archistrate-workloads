@@ -339,6 +339,13 @@ export interface LabInstance {
   pending?: Record<string, unknown>;
   message?: string;
   consumer?: ConsumerStatus;
+  // Components with instance keys (the lab consumers, K.4b).
+  ordinal?: number;
+  generation?: number | null;
+  overrides?: LabControl | null;
+  desired?: Record<string, unknown>;
+  desired_error?: string;
+  crashed_generation?: number;
 }
 
 // Consumers' status (K.4a): ex11-common ConsumerStatus.
@@ -377,11 +384,34 @@ export interface LabComponent {
   desired: Record<string, unknown> | null;
   desired_error: string | null;
   instances: LabInstance[];
+  instance_count: number;
+  overrides: Record<string, LabControl>;
+}
+
+export interface RunState {
+  run_id: string;
+  target: string;
+  count: number;
+  published: number;
+  delivered: number;
+  phase: string;
+  started_at: string;
+  finished_at?: string;
+  message?: string;
+}
+
+// market-sim's bounded runs (K.4b): key market-sim/run/<id>.
+export interface LabRun {
+  id: string;
+  control: LabControl | null;
+  state: RunState | null;
+  state_updated_at: string | null;
 }
 
 export interface LabView {
   loaded: boolean;
   components: LabComponent[];
+  runs: LabRun[];
   platform: {
     kafka: string | null;
     cruise_control: { enabled: boolean | null; switch: string };
@@ -401,6 +431,108 @@ export interface LabChange {
   desired: Record<string, unknown>;
   disruptive: string[];
   pending_until_next_day: string[];
+}
+
+// ---- the timeline, a group's evidence and the brokers (K.4b, crates/kafka-console/src/lab.rs)
+
+export interface LabEvent {
+  component: string;
+  instance: string;
+  at: string;
+  kind: string;
+  sim_time?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface TimelineGroup {
+  group: string;
+  last_at: string;
+  topic: string | null;
+  instances: string[];
+}
+
+export interface TimelineView {
+  events: LabEvent[];
+  matching: number;
+  groups: TimelineGroup[];
+  buffer: { events: number; max: number; from: string | null; dropped_until: string | null };
+}
+
+export interface EvidenceSpan {
+  first: number;
+  last: number;
+  instances?: string[];
+}
+
+export interface EvidenceMove {
+  from: string;
+  to: string;
+  released_by: string;
+  released_at: string;
+  assigned_at: string;
+  seconds: number;
+}
+
+export interface EvidenceOwner {
+  instance: string;
+  assigned_at: string;
+  released_at?: string;
+  released_by?: string;
+}
+
+export interface PartitionEvidence {
+  partition: number;
+  ranges: number;
+  records: number;
+  covered: number;
+  duplicates: number;
+  overlaps: EvidenceSpan[];
+  gaps: number;
+  missing: EvidenceSpan[];
+  expected_from?: number;
+  last_processed?: number;
+  high?: number;
+  unconsumed?: number;
+  owners: EvidenceOwner[];
+  moves: EvidenceMove[];
+  processed_by: Record<string, number>;
+}
+
+export interface EvidenceView {
+  evidence: {
+    group: string;
+    topic: string;
+    events: number;
+    records: number;
+    covered: number;
+    duplicates: number;
+    gaps: number;
+    moved: number[];
+    partitions: PartitionEvidence[];
+  };
+  first_event: string | null;
+  last_event: string | null;
+  complete: boolean;
+}
+
+export interface PartitionRow {
+  topic: string;
+  partition: number;
+  leader: number;
+  replicas: number[];
+  isr: number[];
+}
+
+export interface BrokersView {
+  cluster: ClusterView;
+  ex11: {
+    topics: number;
+    partitions: number;
+    brokers: { id: number; leaders: number; replicas: number; in_isr: number }[];
+    under_replicated: PartitionRow[];
+    offline: PartitionRow[];
+  };
+  stop_a_broker: string;
 }
 
 // ---- the lake and the auditor (K.4a, crates/kafka-console/src/lake.rs)

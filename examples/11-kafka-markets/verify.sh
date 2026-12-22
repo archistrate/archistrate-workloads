@@ -34,6 +34,13 @@
 # sink grows its group lag with the commits frozen, resuming drains it; the
 # auditor pauses, resumes and rebuilds its view from the start of the simulated
 # day; the BFF refuses viewers; every change is audited; both reset to Git defaults.
+# K.4b (lab consumers, runs, timeline, brokers): the 8 lab consumers report
+# stopped and in sync and are scraped; the BFF refuses viewers, unknown instances,
+# foreign groups and missing run targets; experiments/G6.sh runs short (20,000
+# events) as stop (about 0 duplicates) and as a static member's crash (no move,
+# duplicates within one auto-commit interval), both without a gap; the viewer
+# reads the group's timeline (with the Lab's actions marked), its evidence and the
+# brokers panel; every lab-consumer and run change is audited.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -66,6 +73,7 @@ runtime_tracked() {
   tracked apps StatefulSet statefulsets market-sim \
     && tracked apps StatefulSet statefulsets lake-sink \
     && tracked apps StatefulSet statefulsets market-auditor \
+    && tracked apps StatefulSet statefulsets lab-consumer \
     && tracked monitoring.coreos.com PodMonitor podmonitors ex11-lab \
     && tracked apps Deployment deployments kafka-console \
     && tracked apps Deployment deployments kafka-console-oauth2-proxy \
@@ -88,6 +96,9 @@ consumers_ready() {
   for s in lake-sink market-auditor; do
     [[ "$(kubectl -n "$EX_NAMESPACE" get statefulset "$s" -o jsonpath='{.status.readyReplicas}')" == 1 ]] || return 1
   done
+}
+lab_consumers_ready() {
+  [[ "$(kubectl -n "$EX_NAMESPACE" get statefulset lab-consumer -o jsonpath='{.status.readyReplicas}')" == 8 ]]
 }
 ca_copied() {
   [[ -n "$(kubectl -n "$EX_NAMESPACE" get secret kafka-cluster-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null)" ]]
@@ -113,10 +124,11 @@ check "Application $EX_APP is Synced/Healthy in project $EX_ARGOCD_PROJECT" app_
 check "StatefulSets, Deployments, HTTPRoute, ServiceAccount, ExternalSecret, NetworkPolicy and PodMonitor are tracked by $EX_APP" runtime_tracked
 check "market-sim-0 is ready" market_sim_ready
 check "lake-sink-0 and market-auditor-0 are ready" consumers_ready
+check "the 8 lab consumers (lab-consumer-0 … -7) are ready" lab_consumers_ready
 check "kafka-console and its oauth2-proxy are ready" console_ready
 check "the Strimzi cluster CA was copied into $EX_NAMESPACE by ESO" ca_copied
 check "10 KafkaTopics are Ready" crs_ready kafkatopics 10
-check "5 KafkaUsers are Ready" crs_ready kafkausers 5
+check "6 KafkaUsers are Ready" crs_ready kafkausers 6
 check "RustFS bucket $BUCKET and the ${#RUSTFS_SAS[@]} ServiceAccount policies exist" rustfs_present
 check "the schema fixtures pass and fail as labelled" quiet_lab lab schemas
 check "offsets advance on every partition of $T and $Q (as $(client_id lab))" \
@@ -401,10 +413,21 @@ RUN="$(date +%s)"
 S="ex11.scratch.verify.k3a-$RUN"
 G_RESET="ex11.lab.verify.reset-$RUN"
 api_send() { # <role> <method> <path> <json> [extra curl args...]: through oauth2-proxy; the body in $JAR_DIR/send, the status on stdout
-  local role="$1" method="$2" path="$3" data="$4"; shift 4
-  _ex_oidc_curl -c "$JAR_DIR/$role" -b "$JAR_DIR/$role" -X "$method" -H 'Accept: application/json' \
-    -H 'Content-Type: application/json' "$@" --data "$data" -o "$JAR_DIR/send" -w '%{http_code}\n' \
-    "$EX11_CONSOLE_URL/api$path" || echo 000
+  local role="$1" method="$2" path="$3" data="$4" out status sent try; shift 4
+  # Retried only if the request was never sent (no connection to the remote kind host), so it is never applied twice.
+  for try in 1 2 3; do
+    rm -f "$JAR_DIR/send"
+    out="$(_ex_oidc_curl -c "$JAR_DIR/$role" -b "$JAR_DIR/$role" -X "$method" -H 'Accept: application/json' \
+      -H 'Content-Type: application/json' "$@" --data "$data" -o "$JAR_DIR/send" -w '%{http_code} %{size_request}\n' \
+      "$EX11_CONSOLE_URL/api$path" || true)"
+    out="${out##*$'\n'}"
+    status="${out%% *}" sent="${out##* }"
+    [[ -n "$status" ]] || status=000
+    [[ "$status" == 000 && "${sent:-0}" == 0 ]] || break
+    printf '    %s /api%s as %s: no connection (attempt %s of 3)\n' "$method" "$path" "$role" "$try" >&2
+    sleep 5
+  done
+  printf '%s\n' "$status"
 }
 sends() { # <role> <expected status> <method> <path> <json> [jq predicate on the answer]
   local got
@@ -675,7 +698,8 @@ scraped() { # through PodMonitor ex11-lab (15 s interval)
   local deadline=$((SECONDS + 120)) s=""
   while (( SECONDS < deadline )); do
     s="$(api viewer /lab .platform.scrapes)" \
-      && jq -e '[.[] | select(.up) | .pod] | index("lake-sink-0") != null and index("market-auditor-0") != null' <<<"$s" >/dev/null \
+      && jq -e '[.[] | select(.up) | .pod] | index("lake-sink-0") != null and index("market-auditor-0") != null
+        and index("lab-consumer-0") != null and index("lab-consumer-7") != null' <<<"$s" >/dev/null \
       && { printf '    %s\n' "$(jq -c . <<<"$s")" >&2; return 0; }
     sleep 5
   done
@@ -841,7 +865,7 @@ consumers_audited() {
 }
 
 check "viewer: the Lab shows lake-sink (group ex11.lake-sink, 6 partitions) and the auditor (assign, 15 partitions) running, in sync" consumers_view
-check "Prometheus scrapes lake-sink-0 and market-auditor-0 (PodMonitor ex11-lab)" scraped
+check "Prometheus scrapes lake-sink-0, market-auditor-0 and the lab consumers (PodMonitor ex11-lab)" scraped
 check "viewer: pausing lake-sink is refused (403)" \
   sends viewer 403 PATCH "$SINK_PATH" '{"spec":{"running":false}}' '.error | contains("kafka-admin")'
 check "admin: lake-sink's rotate_s needs the typed confirmation (400), then a batch per 20 s of record time" sink_fast_batches
@@ -866,6 +890,95 @@ check "every Lab change of lake-sink and the auditor is in $AUDIT (ok, denied, e
 check "after all of it the lake is still clean" lake_lands
 check "after all of it the auditor is still clean" auditor_clean
 
+ex_log "Console (K.4b): the lab consumers, runs, the timeline and G6"
+LABC_OFF0="$(audit_end)"
+LABC=/lab/lab-consumer
+labc() { api viewer /lab '.components[] | select(.name == "lab-consumer")'; }
+labc_idle() { # 8 instances, each stopped (or out of a group after a crash), in sync, with a fresh heartbeat
+  local c
+  c="$(labc)" || return 1
+  printf '    %s\n' "$(jq -c '[.instances[] | "\(.instance):\(.phase):\(.in_sync)"]' <<<"$c")" >&2
+  jq -e '(.instances | length) == 8 and all(.instances[];
+    (.phase == "stopped" or .phase == "crashed") and .in_sync and .age_s < 30 and .consumer == null)' <<<"$c" >/dev/null
+}
+labc_refusals() { # a viewer; an instance beyond the 8; a group outside the ACL prefix; a run into a missing topic
+  sends viewer 403 PATCH "$LABC/instances/0" '{"spec":{"state":"running"}}' '.error | contains("kafka-admin")' \
+    && sends admin 404 PATCH "$LABC/instances/8" '{"spec":{"state":"running"}}' \
+    && sends admin 400 PATCH "$LABC/instances/0" '{"spec":{"group":"ex11.lake-sink"}}' '.error | contains("control.v1")' \
+    && sends admin 404 POST /lab/runs '{"id":"verify-missing","spec":{"count":10,"target":"ex11.scratch.verify.missing"}}' \
+      '.error | contains("create it first")' \
+    && sends viewer 403 POST /lab/runs '{"spec":{"count":10,"target":"ex11.markets.trades.v1"}}'
+}
+G6_GROUP=""
+g6() { # <variant> [G6.sh flags]: a short G6 (20,000 events, the action at t = 12 s, the restart at t = 24 s)
+  local summary runs
+  "$EX_DIR/experiments/G6.sh" --variant "$1" --count 20000 --stop-at 12 --restart-at 24 --timeout 240 "${@:2}" || return 1
+  runs=("$EX_DIR"/experiments/results/G6/*.json) # named by UTC: the last is this run's
+  summary="${runs[-1]}"
+  printf '    %s\n' "$(jq -c '{variant, group, duplicates, gaps, moved_by_action, reassignment_s}' "$summary")" >&2
+  G6_GROUP="$(jq -r .group "$summary")"
+  case "$1" in
+    stop) jq -e '.zero_gaps and .duplicates <= 20 and (.moved_by_action | length) == 3' "$summary" >/dev/null ;;
+    static) jq -e '.zero_gaps and .consistent and .moved_by_action == []' "$summary" >/dev/null ;;
+  esac
+}
+timeline_view() { # the viewer reads the last G6 group's timeline: its assignments, and the Lab's actions marked
+  local t
+  t="$(api viewer "/lab/timeline?group=$G6_GROUP&limit=2000")" || return 1
+  printf '    %s\n' "$(jq -c '[.events[].kind] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$t")" >&2
+  jq -e --arg g "$G6_GROUP" '[.events[] | select(.details.group == $g) | .kind] as $k
+    | ($k | index("joined")) != null and ($k | index("assigned")) != null and ($k | index("processed")) != null
+    and ($k | index("crashed")) != null
+    and any(.events[]; .kind == "lab-action" and .details.target == "lab/lab-consumer/1" and .details.spec.state == "crashed")
+    and any(.groups[]; .group == $g and (.instances | length) == 2)' <<<"$t" >/dev/null
+}
+evidence_view() {
+  local e
+  e="$(api viewer "/lab/evidence?group=$G6_GROUP")" || return 1
+  printf '    %s\n' "$(jq -c '.evidence | {topic, covered, duplicates, gaps, moved}' <<<"$e")" >&2
+  jq -e '.complete and .evidence.gaps == 0 and .evidence.covered == 20000 and (.evidence.partitions | length) == 6' <<<"$e" >/dev/null
+}
+g6_reset() { # what G6.sh does without --keep: -0 and -1 back to the shared spec (the topic goes in the cleanup below)
+  local i
+  sends admin 200 DELETE "$LABC/instances/0" '{}' '.reset' && sends admin 200 DELETE "$LABC/instances/1" '{}' '.reset' \
+    || return 1
+  for i in {1..15}; do labc_idle 2>/dev/null && return 0; sleep 2; done
+  return 1
+}
+brokers_view() {
+  local b
+  b="$(api viewer /lab/brokers)" || return 1
+  printf '    %s\n' "$(jq -c '.ex11 | {topics, partitions, brokers, under_replicated: (.under_replicated | length)}' <<<"$b")" >&2
+  jq -e '(.cluster.brokers | length) == 3 and (.ex11.brokers | length) == 3 and .ex11.partitions > 0
+    and (.ex11.under_replicated | length) == 0 and (.ex11.offline | length) == 0
+    and ([.ex11.brokers[].leaders] | add) == .ex11.partitions' <<<"$b" >/dev/null
+}
+labc_audited() {
+  local a
+  a="$(api viewer "/topics/$AUDIT/messages?partition=0&offset=$LABC_OFF0&limit=500&filter=lab/")" || return 1
+  printf '    %s\n' "$(jq -c '[.records[].value.data | select(.target | startswith("lab/lab-consumer") or startswith("lab/market-sim/run"))
+    | "\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
+  jq -e --arg viewer "$(console_user viewer)" '[.records[].value.data] as $r
+    | all(.records[]; .schema == "audit.v1" and .schema_error == null)
+    and any($r[]; .target == "lab/lab-consumer/1" and .action == "lab-update" and .result == "ok" and .after.spec.state == "crashed")
+    and any($r[]; .target == "lab/lab-consumer/0" and .action == "lab-reset" and .result == "ok")
+    and any($r[]; .target == "lab/lab-consumer/0" and .result == "denied" and .username == $viewer)
+    and any($r[]; (.target | startswith("lab/market-sim/run/g6-")) and .action == "lab-run" and .result == "ok")
+    and any($r[]; .target == "lab/market-sim/run/verify-missing" and .result == "error")' <<<"$a" >/dev/null
+}
+
+check "viewer: the Lab shows 8 lab consumers, each stopped and in sync" labc_idle
+check "the BFF refuses a viewer, instance 8, a group outside ex11.lab-consumer. and a run into a missing topic" labc_refusals
+check "G6 (stop, 20,000 events): -1's 3 partitions move to -0 and back, about 0 duplicates, no gap" g6 stop
+check "G6 (a static member crashes and returns within the session timeout): no move, duplicates within one auto-commit interval, no gap" \
+  g6 static --keep
+check "viewer: the group's timeline (joined, assigned, processed, crashed) with the Lab's actions marked" timeline_view
+check "viewer: the group's evidence: 20,000 offsets on 6 partitions, no gap" evidence_view
+check "admin: lab-consumer-0 and -1 reset to the shared spec" g6_reset
+check "viewer: the brokers panel: 3 brokers, every ex11 partition led and fully replicated" brokers_view
+check "viewer: the 8 lab consumers are stopped again" labc_idle
+check "every lab-consumer and run change is in $AUDIT (ok, denied, error)" labc_audited
+
 ex_log "Console negative checks"
 check "nobody ($(console_user nobody), no Kafka role) is refused by oauth2-proxy (403)" signs_in nobody 403
 check "viewer: messages of a non-ex11 topic (app-events) are not found (404)" api_status viewer /topics/app-events/messages 404
@@ -884,6 +997,8 @@ ex_log "The verification groups"
 check "both group readers ran to the end and left their groups" groups_finished
 check "the verification groups are deleted (as $(client_id console-bff))" \
   quiet_lab console-bff cleanup --groups ex11.lab.verify. --topics ex11.scratch.verify.
+check "the G6 groups are deleted (as $(client_id console-bff))" \
+  quiet_lab console-bff cleanup --groups ex11.lab-consumer.g6- --topics ex11.scratch.g6-
 
 if (( failures )); then
   kubectl -n "$EX_NAMESPACE" get pods -o custom-columns='POD:.metadata.name,RESTARTS:.status.containerStatuses[0].restartCount,LAST:.status.containerStatuses[0].lastState.terminated.reason,STARTED:.status.startTime' >&2 || true

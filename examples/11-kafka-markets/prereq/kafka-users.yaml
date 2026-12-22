@@ -6,7 +6,7 @@
 # assign-only readers (control, state, verification) still need `Describe` on
 # their reader group `ex11.<component>.reader`: librdkafka's assign() runs a
 # group handle that looks up the group coordinator. They never join or commit.
-# K.1 identities, lake-sink (K.4a); Spark and lab-consumer arrive with K.4b/K.5.
+# K.1 identities, lake-sink (K.4a), lab-consumer (K.4b); Spark arrives with K.5.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -137,6 +137,37 @@ spec:
         operations: [Write]
       - resource: {type: group, name: ex11.auditor, patternType: prefix}
         operations: [Read]
+---
+# The lab consumers (K.4b, DESIGN §7.5): groups ex11.lab-consumer.<name> (and the
+# control reader ex11.lab-consumer.reader), market and scratch topics in, and
+# <topic>.out (scratch) out for commit: transactional. Read on the state topic:
+# an instance reads its own status at start (a crash's marker, DESIGN §6).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-lab-consumer
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11.markets., patternType: prefix}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.scratch., patternType: prefix}
+        operations: [Read, Write, Describe]
+      - resource: {type: topic, name: ex11.lab.control.v1, patternType: literal}
+        operations: [Read]
+      - resource: {type: topic, name: ex11.lab.state.v1, patternType: literal}
+        operations: [Read, Write]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: group, name: ex11.lab-consumer, patternType: prefix}
+        operations: [Read, Describe]
+      - resource: {type: transactionalId, name: ex11.lab-consumer, patternType: prefix}
+        operations: [Write, Describe]
 ---
 # ex11-lab Jobs: verification (offsets, partitioning, live schemas), experiments
 # (scratch topics, consume-transform-produce).

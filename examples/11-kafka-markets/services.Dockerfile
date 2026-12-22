@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # ---------------------------------------------------------------------------
-# 11-kafka-markets services image: market-sim, ex11-lab, lake-sink and
-# market-auditor (later also lab-consumer, ch-sink). Rust, librdkafka, OpenSSL,
+# 11-kafka-markets services image: market-sim, ex11-lab, lake-sink,
+# market-auditor and lab-consumer (later also ch-sink). Rust, librdkafka, OpenSSL,
 # curl, zstd and AWS-LC (lake-sink's TLS to S3) all linked statically; glibc
 # from the distroless base.
 #
@@ -41,13 +41,13 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
 COPY --from=planner /src/recipe.json recipe.json
-RUN cargo chef cook --release --locked --recipe-path recipe.json -p market-sim -p ex11-lab -p lake-sink -p market-auditor
+RUN cargo chef cook --release --locked --recipe-path recipe.json -p market-sim -p ex11-lab -p lake-sink -p market-auditor -p lab-consumer
 COPY Cargo.toml Cargo.lock ./
 COPY examples/11-kafka-markets/crates examples/11-kafka-markets/crates
 COPY examples/11-kafka-markets/schemas examples/11-kafka-markets/schemas
-RUN cargo build --release --locked -p market-sim -p ex11-lab -p lake-sink -p market-auditor \
+RUN cargo build --release --locked -p market-sim -p ex11-lab -p lake-sink -p market-auditor -p lab-consumer \
  && mkdir -p /out/bin \
- && cp target/release/market-sim target/release/ex11-lab target/release/lake-sink target/release/market-auditor /out/bin/
+ && cp target/release/market-sim target/release/ex11-lab target/release/lake-sink target/release/market-auditor target/release/lab-consumer /out/bin/
 COPY examples/11-kafka-markets/scripts/third-party-notices.sh /usr/local/bin/
 RUN third-party-notices.sh /out/doc
 
