@@ -760,6 +760,18 @@ status.
 * **`bars_1m` has a `checkpoint` column** (so has `trade_spreads`): a restart without its checkpoint writes the same
   minutes again (R2), and a reconciliation compares one checkpoint's bars.
 
+**Found in the verify (K.5b).**
+* **A restart outlived its request.** "Restart now" answers once the old application is gone, and the driver can take
+  longer to stop than Envoy's default route timeout (15 s). Axum drops a handler when its connection closes: the
+  stream had been deleted, was never created again, and the action had no audit record. The BFF now runs a restart to
+  its end whatever happens to the caller, and the HTTPRoute and oauth2-proxy give this one route 150 s (the BFF waits
+  up to 120 s).
+* **The kind host slept.** The Mac mini entered maintenance sleep about every 48 s when nothing held it awake, which
+  freezes every node: 24 of 40 new connections failed, the KRaft controller kept moving, and the brokers refused a
+  login because their cached Keycloak signing key had expired. With `caffeinate -i -s` running on the Mac, none of
+  this came back. It is the likely cause of the gateway stalls, clock steps, controller churn and stray
+  `Authentication failure`s seen since K.3b.
+
 ### 7.4 Batch reconciliation (K.5b)
 
 `bars_batch.py` reads one simulated day of raw Parquet, de-duplicates on `event_id`, computes bars and compares them

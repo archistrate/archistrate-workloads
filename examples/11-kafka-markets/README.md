@@ -513,6 +513,23 @@ consumers panel.
   ok   admin: a new checkpoint from earliest duplicates bars, in micro-batches of at most 500 records (R2, B5)
   ok   admin: the spec back to the Git defaults, then Stop: no SparkApplication, no Spark pod
   ok   every Spark action of this run is in ex11.lab.audit.v1 (ok, denied, error)
+==> Console (K.5b): the spread, and batch against stream (S1)
+  ok   viewer: the reconcile panel lists the lake's dates and the stream's checkpoints
+  ok   the BFF refuses a viewer's run, a bad date, a date without trades and an unknown checkpoint
+  ok   admin: lake-sink closes a batch every 20 s of record time (the lake follows the stream)
+  ok   market-sim produces (a simulated day, not the night)
+  ok   admin: a new checkpoint replays the topics from earliest: bars and spreads catch up
+  ok   every trade has its spread row: the latest quote at or before it, within 120 s (over 90% have one)
+  ok   a reconcile run is refused while the stream runs (409, spark.max_concurrent)
+  ok   admin: the bars stream stops
+  ok   a replayed window without late events: the batch job's bars equal the stream's
+  ok   market-sim produces (a simulated day, not the night)
+  ok   admin: with 10% late events the stream drops trades behind its watermark
+  ok   admin: the bars stream stops again
+  ok   with late events, batch - stream is exactly Spark's numRowsDroppedByWatermark, every bar explained (S1)
+  ok   viewer: Polaris has trade_spreads and bars_1m_batch
+  ok   admin: the stream's and the sink's specs back to the Git defaults; no Spark pod
+  ok   every reconcile action of this run is in ex11.lab.audit.v1 (ok, denied, error)
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
   ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
