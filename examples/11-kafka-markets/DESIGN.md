@@ -388,7 +388,7 @@ Feature checklist for the Cluster area against Kafbat UI, AKHQ and Redpanda Cons
 them; K.2b calls the group ones through `rdkafka-sys` if the classic `ListGroups`/`DescribeGroups` path can't show
 consumer-protocol groups). librdkafka has **no** `DescribeMetadataQuorum` or `DescribeLogDirs` at all, so the quorum,
 replica sizes and partition rates come from Prometheus (P8). Two things the lab can teach from this:
-* the Strimzi Metrics Reporter sanitizes label values, so the series of `ex11.markets.trades.v1` carry
+* the broker's topic metrics replace `.` with `_` (and keep `-`), so the series of `ex11.markets.trades.v1` carry
   `topic="ex11_markets_trades_v1"`. This is why Kafka warns that topic names differing only in `.` and `_` collide
   in metrics;
 * the controller id in a metadata response changes between calls: under KRaft it names a random broker.
@@ -1149,7 +1149,7 @@ in six stages, and the script does stages 2–5:
 | G4 | Groups | Consumers beyond the partition count sit idle | sink replicas = 7 | assignment | 4 | K.6a |
 | G5 | Groups | A static member restarted within `session.timeout.ms` causes no rebalance | StatefulSet pod delete | group generation | 4 | K.6a |
 | G6 | Groups | **The owner's scenario** (§11.1): two consumers share 100,000 events on 6 partitions. Stopping one moves its partitions to the survivor at once and grows their lag; restarting it rebalances back; uncommitted records are reprocessed. Variants: crash (moves after `session.timeout.ms`), pause (nothing moves), static membership (a crash that returns in time moves nothing) | lab consumers: stop / crash / pause; protocol; assignor; static membership; commit | timeline, live lag, processed ranges | 4 | **K.4** |
-| G8 | Groups | A consumer cut off the network keeps processing while its partitions move after `session.timeout.ms`: duplicates, no gaps, and it learns of the loss only when it is back | NetworkPolicy `lab-isolated` | timeline, processed ranges | 4, 8 | K.6a |
+| G8 | Groups | A consumer cut off the network keeps processing while its partitions move after `session.timeout.ms`: duplicates, no gaps, and it learns of the loss only when it is back | a network cut (§11.1) | timeline, processed ranges | 4, 8 | K.6a |
 | G7 | Partitioning | With `security_id` keys a security stays in one partition, so its `seq` order holds with any number of consumers. With null keys the sticky partitioner spreads it over every partition, and parallel consumers see it out of order | `key_mode`, 1 vs 6 lab consumers | reorder count per key | 3, 4 | K.6a |
 | A1 | Admin | Every console action maps to one Admin API call and ACL | console actions | `ex11.lab.audit.v1` | 5 | K.3 |
 | A2 | Security | Wrong topic, wrong principal and no token are refused; tokens re-authenticate at `connections.max.reauth.ms` | probes, a short token TTL | errors, OAuth metrics | 11 | K.1/K.6a |
@@ -1177,8 +1177,8 @@ equivalent, and LAB.md points that out.
 | Lever | How | Shared cluster? |
 |---|---|---|
 | Stop, crash, pause or slow a consumer | lab consumer controls (§7.5) | no |
-| Kill a pod hard | `kubectl delete pod --grace-period=0 --force` | no |
-| Cut a consumer off the network | label its pod `ex11.lab/isolated=true`; the egress-deny NetworkPolicy `lab-isolated` selects that label. G8 checks that kind's network policy drops established connections; the fallback is a crash | no |
+| Crash a pod | cut it off the network, then delete it (`ex11_kill_pod`). A forced delete alone is a clean stop: the kubelet still sends SIGTERM and waits 2 s | no |
+| Cut a pod off the network | an ephemeral container with `NET_ADMIN` blackholes what the pod sends, except to its gateway (kubelet probes); it lifts itself after 10 minutes (`ex11_cut`, `ex11_uncut`). Not a NetworkPolicy: kindnet checks new connections only | no |
 | Publish N events, burst, throttle | generator runs (§3.1); `rate` × 10; `KafkaUser` quotas | no |
 | Poison, late, out-of-order or keyless records | generator knobs | no |
 | Add partitions, delete records, reset offsets | `KafkaTopic` patch; the console | no (example topics only) |

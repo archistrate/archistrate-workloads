@@ -48,7 +48,7 @@ the six consumers copy what they process into a topic with one partition: its lo
 | **G6** | One of two consumers stops, crashes, or pauses. Which partitions move, when, and what is processed twice? | `--variant`, `--protocol` | 4 |
 | **G3** | A third consumer joins two. What do the first two have to give up under each protocol? | assignor, `group_protocol` | 4 |
 | **G5** | A pod is deleted and comes back. Does the rest of the group notice? | `static_membership` | 4 |
-| **G8** | A consumer loses its network but not its life. Who processes its partitions? | NetworkPolicy `lab-isolated` | 4, 8 |
+| **G8** | A consumer loses its network but not its life. Who processes its partitions? | a blackhole route in the pod | 4, 8 |
 
 **Kafka 4.3 against the book.** KIP-848's `consumer` protocol is newer than the 2nd edition: the broker computes the
 assignment and there is no group-wide barrier. The session timeout moves to the broker with it.

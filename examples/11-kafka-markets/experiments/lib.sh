@@ -24,7 +24,7 @@
 #   xp_lag_start <group> <csv>   sample lag per partition every XP_LAG_EVERY s (★ 2)
 #   xp_lag_stop
 #   xp_evidence <group> <topic>  the timeline's analysis of the group (DESIGN §7.5)
-#   xp_kill_pod <pod>            delete a pod hard (--grace-period=0 --force), marked
+#   xp_kill_pod <pod>            crash a pod: cut off the network, then deleted; marked
 #   xp_sparkline <values...>     ▁▂▃▄▅▆▇█ of the values (the lag curves in Markdown)
 #
 #   XP_RESULTS   results directory (★ experiments/results); files <id>/<UTC>.{md,csv,json}
@@ -185,9 +185,8 @@ xp_lag_stop() {
 
 xp_evidence() { xp_get "/lab/evidence?group=$1&topic=$2"; }
 
-xp_kill_pod() { # <pod>
-  kubectl -n "$EX_NAMESPACE" delete pod "$1" --grace-period=0 --force >/dev/null 2>&1 || return 1
-  xp_mark "pod $1 deleted hard (--grace-period=0 --force)"
+xp_kill_pod() { # <pod>: the marker carries the moment of the cut
+  ex11_cut "$1" && xp_mark "pod $1 killed" && ex11_kill_pod "$1"
 }
 
 xp_sparkline() { # <values...>: one block per value, scaled to the largest

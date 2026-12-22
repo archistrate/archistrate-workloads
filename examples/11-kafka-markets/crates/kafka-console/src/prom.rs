@@ -183,19 +183,10 @@ pub fn quote(s: &str) -> String {
 }
 
 /// The `topic` label value of a topic in the Strimzi Metrics Reporter's series:
-/// it sanitizes label values like metric names, so `.` becomes `_` (the reason
-/// Kafka warns that topic names differing only in `.`/`_` collide in metrics).
+/// the broker's own metrics replace `.` with `_` (the reason Kafka warns that topic
+/// names differing only in `.`/`_` collide in metrics) and keep `-`.
 pub fn topic_label(topic: &str) -> String {
-    topic
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    topic.replace('.', "_")
 }
 
 /// The broker id of a Strimzi pod name (`kafka-kafka-2` → 2).
@@ -215,7 +206,7 @@ mod tests {
             topic_label("ex11.markets.trades.v1"),
             "ex11_markets_trades_v1"
         );
-        assert_eq!(topic_label("ex11.scratch.g6-run"), "ex11_scratch_g6_run");
+        assert_eq!(topic_label("ex11.scratch.g6-run"), "ex11_scratch_g6-run");
         assert_eq!(broker_of_pod("kafka-entity-operator"), None);
     }
 }

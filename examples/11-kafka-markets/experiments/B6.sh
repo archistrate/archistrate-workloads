@@ -25,8 +25,9 @@ for arm in "none 0" "linger $LINGER_MS"; do
   xp_publish "-$name" "$XP_TOPIC" "$COUNT" "{\"seed\":42,\"pace\":$PACE,\"linger_ms\":$ms}" 600
   xp_value "$name" "$(jq -c --arg t "$XP_TOPIC" '. + {topic: $t, bytes_per_event: (.producer.sent_bytes / .count | round)}' <<<"$XP_RUN_STATE")"
 done
-# Two scrapes later (30 s apart); null where no Prometheus is configured.
+# Two scrapes later (30 s apart). The live topic tells whether there is a Prometheus at all.
 sleep 65
+xp_value prometheus "$(xp_get "/topics/$XP_TRADES" '[.partitions[].size_bytes] | any(. != null) | tojson')"
 for name in none linger; do
   xp_value "disk_$name" "$(xp_get "/topics/$(xp_jq ".$name.topic")" '[.partitions[].size_bytes] | if all(. != null) then add else null end | {bytes: .}')"
 done
@@ -39,7 +40,7 @@ xp_check "a linger fills the batches" '.linger.producer.records_per_batch > 4 * 
 xp_check "an event costs less than half the bytes" '.linger.bytes_per_event < .none.bytes_per_event / 2' '[.none, .linger] | map(.bytes_per_event)'
 xp_check "a record waits longer in the producer, by up to the linger" \
   "(.linger.producer.queue_ms_avg - .none.producer.queue_ms_avg) as \$d | \$d > $LINGER_MS * 0.25 and \$d < $LINGER_MS * 1.3" '[.none, .linger] | map(.producer.queue_ms_avg | round)'
-xp_check "the disk agrees (skipped without Prometheus)" '.disk_linger.bytes == null or .disk_none.bytes == null or .disk_linger.bytes < .disk_none.bytes / 2' '[.disk_none.bytes, .disk_linger.bytes]'
+xp_check "the disk agrees (skipped without Prometheus)" '(.prometheus | not) or (.disk_linger.bytes != null and .disk_none.bytes != null and .disk_linger.bytes < .disk_none.bytes / 2)' '[.disk_none.bytes, .disk_linger.bytes]'
 
 xp_why "Why does the linger matter less at 100 times the rate? Which other setting ends a batch?"
 xp_takeaway "a few milliseconds of linger cost nothing at high rates and save most of the network and disk at low ones; Kafka 4.0 made 5 ms the Java default (librdkafka has had 5 ms since 1.x)."

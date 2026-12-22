@@ -291,11 +291,11 @@ xp_pod_back() { # <pod> <old uid> [seconds]: a new pod of that name, Ready
   return 1
 }
 
-xp_isolate() { # <pod>: NetworkPolicy lab-isolated selects the label
-  kubectl -n "$EX_NAMESPACE" label pod "$1" ex11.lab/isolated=true --overwrite >/dev/null && xp_mark "pod $1 cut off the network"
+xp_isolate() { # <pod>
+  ex11_cut "$1" && xp_mark "pod $1 cut off the network"
 }
 xp_rejoin() { # <pod>
-  kubectl -n "$EX_NAMESPACE" label pod "$1" ex11.lab/isolated- >/dev/null && xp_mark "pod $1 back on the network"
+  ex11_uncut "$1" && xp_mark "pod $1 back on the network"
 }
 
 # KafkaUser spec.quotas of market-sim's principal: its runs and the live stream share it.

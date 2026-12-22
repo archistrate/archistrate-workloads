@@ -37,10 +37,11 @@ while (( open == 0 && SECONDS < deadline )); do
   open="$(xp_comp lake-sink '[.instances[0].consumer.partitions[] | .batch_records // 0] | add')"
 done
 xp_value open_records "$open"
-xp_value before "$(xp_get "/lake/coverage?topic=$XP_TRADES" "$COV")"
 uid="$(xp_pod_uid lake-sink-0)"
 xp_step "Kill lake-sink-0 with $open records in its open batches"
-xp_kill_pod lake-sink-0 || ex_die "deleting lake-sink-0 failed."
+ex11_cut lake-sink-0 || ex_die "cutting lake-sink-0 off failed."
+xp_value before "$(xp_get "/lake/coverage?topic=$XP_TRADES" "$COV")" # nothing it does from here on counts
+xp_kill_pod lake-sink-0 || ex_die "killing lake-sink-0 failed."
 xp_pod_back lake-sink-0 "$uid" || ex_die "lake-sink-0 didn't come back."
 xp_step "It is back"
 deadline=$((SECONDS + 300))

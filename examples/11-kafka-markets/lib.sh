@@ -177,3 +177,50 @@ console_users_ensure() {
     ex_kc_user_ensure "$(console_user "$role")" "$(console_password "$role")" $groups
   done
 }
+
+# ---- Faults (DESIGN §11.1) ----------------------------------------------------
+# Cut a pod off the network, whatever the CNI: an ephemeral container in the pod's
+# own network namespace sends everything but the replies to the kubelet's probes
+# into a blackhole. A NetworkPolicy can't do this on kind: kindnet evaluates new
+# connections only, so a consumer keeps the ones it has (K.6a). It heals itself
+# after 10 minutes. Both functions do nothing if there is nothing left to do.
+CUT_IMAGE="ghcr.io/archistrate/images/busybox@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+# shellcheck disable=SC2016 # runs in the pod
+CUT_SCRIPT='set -e
+gw=$(ip route | sed -n "s/^default via \([^ ]*\).*/\1/p")
+ip route add blackhole default table 100
+ip rule add pref 1 to "$gw" lookup main
+ip rule add pref 2 lookup 100
+echo CUT
+n=0; while [ ! -e /tmp/rejoin ] && [ $n -lt 600 ]; do n=$((n + 1)); sleep 1; done
+ip rule del pref 2; ip rule del pref 1; ip route del default table 100
+echo BACK'
+cut_container() { # <pod>: the running ephemeral container that cuts it off, empty if none
+  kubectl -n "$EX_NAMESPACE" get pod "$1" -o json 2>/dev/null \
+    | jq -r '[.status.ephemeralContainerStatuses[]? | select((.name | startswith("cut-")) and .state.running) | .name] | last // empty'
+}
+ex11_cut() { # <pod>: returns once nothing leaves the pod any more
+  local name deadline
+  [[ -z "$(cut_container "$1")" ]] || return 0
+  name="cut-$(date +%s)"
+  kubectl -n "$EX_NAMESPACE" get pod "$1" -o json \
+    | jq -c --arg n "$name" --arg i "$CUT_IMAGE" --arg s "$CUT_SCRIPT" '.spec.ephemeralContainers += [{name: $n, image: $i, command: ["sh", "-c", $s],
+        securityContext: {runAsUser: 0, runAsNonRoot: false, allowPrivilegeEscalation: false, capabilities: {drop: ["ALL"], add: ["NET_ADMIN"]}}}]' \
+    | kubectl replace --raw "/api/v1/namespaces/$EX_NAMESPACE/pods/$1/ephemeralcontainers" -f - >/dev/null || return 1
+  deadline=$((SECONDS + 60))
+  until [[ "$(kubectl -n "$EX_NAMESPACE" logs "$1" -c "$name" 2>/dev/null)" == *CUT* ]]; do
+    (( SECONDS < deadline )) || { printf '    %s: not cut off within 60 s\n' "$1" >&2; return 1; }
+    sleep 0.5
+  done
+}
+ex11_uncut() { # <pod>
+  local name
+  name="$(cut_container "$1")"
+  [[ -z "$name" ]] || kubectl -n "$EX_NAMESPACE" exec "$1" -c "$name" -- touch /tmp/rejoin
+}
+# A crash as the rest of the system sees it. A forced delete alone isn't one: the
+# kubelet still sends SIGTERM and waits 2 s, enough to commit and to leave the
+# group (K.6a). Cut off first, none of that gets out.
+ex11_kill_pod() { # <pod>
+  ex11_cut "$1" && kubectl -n "$EX_NAMESPACE" delete pod "$1" --grace-period=0 --force >/dev/null 2>&1
+}
