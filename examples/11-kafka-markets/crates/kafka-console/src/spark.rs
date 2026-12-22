@@ -87,7 +87,12 @@ pub fn driver_args(k: &SparkBarsKnobs) -> Vec<String> {
 /// overhead factor; DESIGN §7.3, §8). Secrets come from Secret `kafka-client-spark`
 /// by reference, never into the CR. `restartPolicy: Always`: a killed driver comes
 /// back and resumes from the S3 checkpoints.
-pub fn application(cfg: &Spark, knobs: &SparkBarsKnobs, generation: u64, user: &str) -> Value {
+pub fn application(
+    cfg: &Spark,
+    knobs: &SparkBarsKnobs,
+    generation: Option<u64>,
+    user: &str,
+) -> Value {
     let jobs = "/opt/ex11/jobs";
     let pod_labels = |role: &str| {
         json!({
@@ -231,6 +236,10 @@ pub fn application(cfg: &Spark, knobs: &SparkBarsKnobs, generation: u64, user: &
         ("spark.hadoop.fs.s3a.path.style.access", "true".into()),
     ]);
     let spec_json = serde_json::to_string(knobs).unwrap_or_default();
+    let mut annotations = json!({STARTED_BY_ANNOTATION: user, SPEC_ANNOTATION: spec_json});
+    if let Some(g) = generation {
+        annotations[GENERATION_ANNOTATION] = g.to_string().into();
+    }
     json!({
         "apiVersion": "spark.apache.org/v1",
         "kind": "SparkApplication",
@@ -242,11 +251,7 @@ pub fn application(cfg: &Spark, knobs: &SparkBarsKnobs, generation: u64, user: &
                 "app.kubernetes.io/name": cfg.app,
                 "app.kubernetes.io/managed-by": "kafka-console",
             },
-            "annotations": {
-                GENERATION_ANNOTATION: generation.to_string(),
-                STARTED_BY_ANNOTATION: user,
-                SPEC_ANNOTATION: spec_json,
-            },
+            "annotations": annotations,
         },
         "spec": {
             "pyFiles": format!("local://{jobs}/bars_stream.py"),
@@ -369,6 +374,12 @@ async fn driver_get(s: &AppState, ip: &str, path: &str) -> Result<Value, ApiErro
     Ok(body)
 }
 
+/// A running stream is in sync when it started from the spec's generation, and
+/// one started from the Git defaults (no generation) only while there's no record.
+fn in_sync(spec_generation: Option<u64>, started: Option<u64>) -> bool {
+    spec_generation == started
+}
+
 /// The `spark` block of the Lab view: the application, its driver and its progress.
 pub async fn status(s: &AppState, spec_generation: Option<u64>) -> Value {
     let app = match get_app(s).await {
@@ -402,7 +413,7 @@ pub async fn status(s: &AppState, spec_generation: Option<u64>) -> Value {
         "started_by": annotations.and_then(|a| a.get(STARTED_BY_ANNOTATION)),
         "generation": generation,
         // A spec changed since the start applies at the next start ("restart now").
-        "in_sync": spec_generation.is_none_or(|g| generation == Some(g)),
+        "in_sync": in_sync(spec_generation, generation),
         "started_spec": started_spec,
         "state": app.pointer("/status/currentState/currentStateSummary"),
         "state_message": app.pointer("/status/currentState/message"),
@@ -813,6 +824,27 @@ mod tests {
     }
 
     #[test]
+    fn a_first_control_record_puts_a_stream_started_from_the_defaults_out_of_sync() {
+        let defaults = application(
+            &cfg(),
+            &SparkBarsKnobs::default(),
+            None,
+            "ex-11-kafka-markets-admin",
+        );
+        assert!(
+            defaults["metadata"]["annotations"]
+                .get(GENERATION_ANNOTATION)
+                .is_none()
+        );
+        assert!(in_sync(None, None), "no record, started from the defaults");
+        assert!(
+            !in_sync(Some(0), None),
+            "the first record is generation 0, the defaults have none"
+        );
+        assert!(in_sync(Some(0), Some(0)));
+    }
+
+    #[test]
     fn the_application_carries_the_spec_and_no_secret() {
         let knobs = SparkBarsKnobs::default()
             .apply(&SparkBarsSpec {
@@ -822,7 +854,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let app = application(&cfg(), &knobs, 7, "ex-11-kafka-markets-admin");
+        let app = application(&cfg(), &knobs, Some(7), "ex-11-kafka-markets-admin");
         let args: Vec<&str> = app["spec"]["driverArgs"]
             .as_array()
             .unwrap()

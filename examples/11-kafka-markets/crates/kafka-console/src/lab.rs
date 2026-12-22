@@ -566,11 +566,13 @@ impl Lab {
     }
 
     /// A component's current spec and its generation (0 and `{}` before its first record).
-    pub fn spec_of(&self, component: &str) -> Result<(u64, Value), ApiError> {
+    /// The component's spec and its generation; none before its first control record
+    /// (the Git defaults), which isn't the generation 0 of that first record.
+    pub fn spec_of(&self, component: &str) -> Result<(Option<u64>, Value), ApiError> {
         self.component(component)?;
         Ok(self
             .current(component)
-            .map_or((0, json!({})), |e| (e.generation, e.spec)))
+            .map_or((None, json!({})), |e| (Some(e.generation), e.spec)))
     }
 }
 
