@@ -261,6 +261,12 @@ pub fn spark_application(cfg: &Spark, job: &Job) -> Value {
             "spark.sql.catalog.lakehouse.token-refresh-enabled",
             "true".into(),
         ),
+        // A new token with the client's credential, not by token exchange (the default):
+        // Keycloak refuses that, and every job died when its first token expired (5 minutes).
+        (
+            "spark.sql.catalog.lakehouse.token-exchange-enabled",
+            "false".into(),
+        ),
         (
             "spark.sql.catalog.lakehouse.rest-metrics-reporting-enabled",
             "false".into(),

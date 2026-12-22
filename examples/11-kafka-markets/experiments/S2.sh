@@ -19,7 +19,8 @@ xp_param "Stream" "bars only, from latest, trigger 5 s, a new checkpoint each"
 xp_param "Watermarks" "$SHORT_S and $LONG_S simulated seconds ($((SHORT_S / 10)) and $((LONG_S / 10)) s of wall time at 10×)"
 
 CP="s2-${XP_UTC:4:11}"
-state() { xp_spark_query | jq -c '{batch: .last.batch_id, rows: .last.state_rows, bytes: .last.state_bytes}'; }
+state() { xp_spark_query | jq -c '{batch: .last.batch_id, rows: .last.state_rows, bytes: .last.state_bytes, input: .input_rows}'; }
+driver() { xp_comp spark-bars .spark.driver.name; }
 xp_market_day $(( 1200 + LONG_S * 4 / 10 ))
 xp_spark_begin "{\"checkpoint\":\"$CP-short\",\"starting_offsets\":\"latest\",\"starting_timestamp\":null,\"spread\":false,\"trigger_s\":5,\"watermark_s\":$SHORT_S}"
 for arm in "short $SHORT_S" "long $LONG_S"; do
@@ -27,11 +28,13 @@ for arm in "short $SHORT_S" "long $LONG_S"; do
   xp_step "Watermark $delay s"
   xp_patch spark-bars "{\"checkpoint\":\"$CP-$name\",\"watermark_s\":$delay}" || ex_die "changing the spec failed."
   xp_spark_start true || ex_die "the bars stream didn't start."
+  first_driver="$(driver)"
   sleep $(( 2 * delay / 10 + 60 )) # until the first events leave the state
   samples=()
   for _ in 1 2 3 4 5 6; do samples+=("$(state)"); sleep 10; done
   xp_value "$name" "$(printf '%s\n' "${samples[@]}" | jq -sc '{rows: (map(.rows) | add / length | round), bytes: (map(.bytes) | add / length | round),
-    change: ((.[3:] | map(.rows) | add / 3) / (.[:3] | map(.rows) | add / 3) | . * 100 | round / 100), samples: map(.rows)}')"
+    kept: ((.[-1].rows - .[0].rows) / (.[-1].input - .[0].input) | . * 100 | round / 100), samples: map(.rows)}')"
+  xp_value "${name}_drivers" "$(jq -cn --arg a "$first_driver" --arg b "$(driver)" '[$a, $b] | unique')"
   xp_spark_stop || ex_die "the bars stream didn't stop."
 done
 xp_step "Done"
@@ -40,7 +43,8 @@ xp_jq '. as $e | "| Watermark | Rows of state | Memory | Over the last minute |"
   (("short", "long") as $a | $e[$a] | "| \($a) | \(.rows) | \(.bytes / 1024 | round) KiB | \(.samples | map(tostring) | join(", ")) |")' | xp_observe
 
 xp_check "a longer watermark keeps more state (at least 4 times the rows)" '.long.rows > 4 * .short.rows' '"\(.short.rows) and \(.long.rows) rows"'
-xp_check "both have levelled off (within 10% over a minute)" '[.short, .long] | all(.change > 0.9 and .change < 1.1)' '[.short, .long] | map(.change)'
+xp_check "both have levelled off: of the rows that arrive in a minute, less than a quarter add to the state" '[.short, .long] | all(.kept < 0.25)' '[.short, .long] | map(.kept)'
+xp_check "one driver ran each stream from start to end" '[.short_drivers, .long_drivers] | all(length == 1)' '[.short_drivers, .long_drivers]'
 
 xp_why "Why do rows and not bytes follow the delay so clearly? What happens to this state at a restart, and where does it live between two micro-batches?"
 xp_takeaway "state size ≈ key rate × time to live: estimate it before choosing a window or a watermark, and never run a stateful operator without one."

@@ -1254,7 +1254,11 @@ equivalent, and LAB.md points that out.
 * **A tolerance can hide the opposite of the claim.** S2 sampled the state after one watermark delay and accepted 40% of
   growth: it "levelled off" while it still grew by every arriving row. `dropDuplicatesWithinWatermark` keeps an event for
   twice the delay (the watermark is one delay behind, and has to pass the event's time plus the delay). S2 waits for that
-  now and accepts 10%.
+  now, and compares the growth with what arrived.
+* **The bars stream died every 5 minutes, and recovered so well that nobody saw it.** Iceberg renews its Polaris token by
+  token exchange unless `token-exchange-enabled` is `false`. Keycloak refuses that for these clients, so the first commit after
+  the token's 5 minutes ended the job, and the operator started the next attempt from the checkpoint. No check had
+  watched one driver for longer. The console sets the property now; S2 checks that one driver runs the whole stream.
 * **Cumulative numbers remember earlier experiments.** The auditor's latency histogram counts since it started. O3 takes
   the difference between two readings; before, a restart of market-sim an hour earlier could fail it.
 
