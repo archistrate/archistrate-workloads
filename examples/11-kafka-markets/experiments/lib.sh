@@ -65,9 +65,16 @@ xp_init() {
   mkdir -p "$XP_OUT"
   XP_JAR="$(mktemp -d)"
   trap xp_cleanup EXIT
-  local user status
+  local user status try
   user="$(console_user admin)"
-  status="$(ex_oidc_browser "$EX11_CONSOLE_URL" "$user" "$(console_password admin)" "$XP_JAR/admin")"
+  for try in 1 2 3; do # a sign-in only starts a session: retried when the remote kind host didn't answer
+    status="$(ex_oidc_browser "$EX11_CONSOLE_URL" "$user" "$(console_password admin)" "$XP_JAR/admin")" \
+      || status=000
+    [[ "${status##*$'\n'}" == 000 ]] || break
+    printf '    signing in: no connection (attempt %s of 3)\n' "$try" >&2
+    rm -f "$XP_JAR/admin"
+    sleep 3
+  done
   [[ "${status##*$'\n'}" == 200 ]] || ex_die "signing in as $user at $EX11_CONSOLE_URL failed (HTTP $status): run deploy.sh first."
   [[ "$(xp_get /me '.admin')" == true ]] || ex_die "$user is not kafka-admin."
   ex_ok "signed in as $user ($EX11_CONSOLE_URL)"
