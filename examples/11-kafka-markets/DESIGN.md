@@ -347,7 +347,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | BFF: `sparkapplications` create/get/list/watch/delete; pods get/list | Role in `ex-11-kafka-markets` (`prereq/`) | admin-applied; the `examples` project never syncs RBAC |
 | BFF: `kafkatopics`, `kafkausers`, `kafkas`, `kafkanodepools` get/list/watch (GitOps-managed topics, the ACLs, the cluster's version and node pools) | Role `ex-11-kafka-markets-console-read` in `kafka` (`prereq/console-rbac.yaml`) | admin-applied cross-namespace read (pre-tenancy compromise) |
 | BFF: PromQL on Prometheus `:9090` (replica sizes, partition rates, the KRaft quorum; K.2b: lag history) | platform `monitoring` NetworkPolicy `prometheus-from-app-namespaces`, the `kafka-console` pod only (platform ADR 0010, monitoring row; P8) | Prometheus has no authorization, so the grant names one pod, not the namespace |
-| S3 `ex-11-kafka-markets`: lake-sink rw `raw/`; spark rw `checkpoints/` and ro `raw/`; kafka-console ro `*` | RustFS policies named `system:serviceaccount:ex-11-kafka-markets:<sa>` | `_lib/rustfs.sh` (K.1, root keys through an `rc` pod, like platforms/rustfs "Operations"). The opt-in and the network allow-list are platform PR P3 |
+| S3 `ex-11-kafka-markets`: lake-sink rw `raw/`; spark rw `checkpoints/` and `reports/` (K.5b), ro `raw/`; kafka-console ro `*` | RustFS policies named `system:serviceaccount:ex-11-kafka-markets:<sa>` | `_lib/rustfs.sh` (K.1, root keys through an `rc` pod, like platforms/rustfs "Operations"). The opt-in and the network allow-list are platform PR P3 |
 | Iceberg namespace `ex11_markets` in catalog `lakehouse`, and nothing else (owner decision, 2026-12-20) | Polaris principal `service-account-ex-11-kafka-markets-spark`; principal role `ex-11-kafka-markets-writer`; catalog role on `lakehouse` with table and namespace privileges on `ex11_markets` only. Keycloak realm role `polaris-ex-11-kafka-markets-writer` (Polaris maps `polaris-*` to principal roles) on the client's service account, added to its tokens by a **client-level** scope mapping and emitted in `groups` by a client-level mapper (not the shared `microprofile-jwt` scope, which Keycloak applies only to holders of its own roles) | `_lib/polaris.sh` (K.5, management API as root, pre-tenancy compromise). `ex_extra_leftovers` also checks `polaris-ex-11-kafka-markets-*` realm roles, outside `_lib/keycloak.sh`'s `ex-<NN-name>-*` naming. The network path is platform PR P7 |
 | BFF: read-only Iceberg snapshot view (Cluster area, K.5a) | Polaris principal `service-account-ex-11-kafka-markets-console-bff` with a reader role on `ex11_markets` only (realm role `polaris-ex-11-kafka-markets-reader`, same mechanism) | `_lib/polaris.sh` (K.5) |
 
@@ -503,6 +503,24 @@ status.
   attempt, the driver pod, `in_sync`, the spec it was started with, the progress). `GET /api/lab/spark-bars/table`
   proxies the table check; `GET /api/lake/iceberg` reads the tables' metadata from Polaris (§4.3).
 
+**Spark: reconcile (K.5b, found in the build).**
+* **A run is a request, not a spec.** The console creates the `SparkApplication` itself, so there is nobody to read a
+  control record: `spark-reconcile` has none (a change from §6's list). `POST /api/lab/spark-reconcile`
+  `{"sim_date", "checkpoint"?}` creates `ex11-reconcile-<UTC time>` with the parameters as arguments and annotations;
+  the checkpoint defaults to the `spark-bars` spec's. The BFF refuses a date the lake doesn't have and a checkpoint the
+  stream never ran with. `DELETE /api/lab/spark-reconcile/{run_id}` cancels a run. Audit actions
+  `lab-spark-reconcile`, `lab-spark-reconcile-cancel` on `lab/spark-reconcile`; a run is also a `lab-action` on the
+  timeline.
+* **The result is an object.** `reconcile.py` writes `reports/reconcile/<run_id>.json`, which outlives the application
+  (`ttlAfterStopMillis`, 1 h) and the BFF. `GET /api/lab/spark-reconcile` returns the last 20 reports, the runs the
+  operator knows, the lake's dates and the checkpoints that have a ledger (§7.4).
+* **`spark.max_concurrent` (§6) is enforced here first:** K.5a had one application. `CONSOLE_SPARK_MAX_CONCURRENT` (★ 1)
+  counts every `SparkApplication` with the example's label whose pods the operator hasn't released, and a start beyond
+  it is a 409 that names what runs. So the stream has to stop before a reconcile run, and its driver's counters are
+  gone by then: that is why the stream keeps a ledger.
+* **API of the bars stream:** the spec adds `spread` and `quote_lookback_s`; `GET /api/lab/spark-bars/spreads` proxies
+  the driver's check of `trade_spreads`.
+
 **Lab consumers, runs, timeline and brokers (K.4b, found in the build).**
 * **Instance keys share one generation sequence.** The lab consumers' shared spec is key `lab-consumer`, an
   instance's overrides key `lab-consumer/<n>`; an instance applies the shared spec with its overrides on top, at the
@@ -529,7 +547,7 @@ status.
 ## 6. Control plane (D55)
 
 * `ex11.lab.control.v1` (compacted) holds the **spec**: key = component (`market-sim`, `lake-sink`, `auditor`,
-  `spark-bars`, `spark-reconcile`), value = `control.v1`: `generation`, `running`, `updated_by`, plus the
+  `spark-bars`), value = `control.v1`: `generation`, `running`, `updated_by`, plus the
   component's own fields (the §5.1 panels list them all; for `market-sim`: `universe`, `speed`, `rate`, `seed`,
   `delivery`, `acks`, `linger_ms`, `skew`, `late_pct`, `ooo_pct`, `poison_pct`, `partitioner`). `control.v1.json`
   is one schema with a sub-schema per component, shared by the Lab form, the BFF and the components. A tombstone
@@ -553,7 +571,8 @@ status.
 * **Spark.** The BFF reconciles: `running: true` → create the `SparkApplication` from a template in its ConfigMap,
   labelled with the example label; `false` → delete it. The BFF re-reads the topic on restart, so state survives
   pod restarts. It runs at most `spark.max_concurrent` applications at once (★ 1, configurable; §8 explains the
-  memory) and refuses a start beyond that, naming the running one.
+  memory) and refuses a start beyond that, naming the running one. As built, starts are actions (K.5a) and a
+  reconcile run is a request without a control record (K.5b, §5.1).
 * **Why not alternatives.** Replica scaling would fight Argo CD `selfHeal`, and ConfigMap edits would need write
   RBAC plus `ignoreDifferences`. Neither teaches anything about Kafka. D55 stands.
 
@@ -716,6 +735,43 @@ status.
   the same as the first control record; it now has no generation until a record exists.
 * Argo CD's Role in the namespace needed `configmaps` (the jobs ConfigMap).
 
+**The spread, as built (K.5b).**
+* **Not the interval join.** The fallback above works, but it reads its state once per (trade, quote) pair, and at the
+  open a liquid name has hundreds of quotes in the lookback. Measured on one core from the start of a day, 20,000
+  trades and 60,000 quotes per batch, lookback 120 s: **38 s, then 78 s** a batch even with the in-memory state store.
+  With RocksDB, next to the bars query, the first batch took 139 s and held the only task slot: the bars waited.
+* **An as-of join over sliding windows** instead: trades and quotes are united, each with its own watermark (the
+  query's is the lower one, so neither topic makes the other late), and grouped per security into windows of one
+  minute plus the lookback, every minute. When the watermark closes a window, each trade of its last minute takes the
+  latest quote at or before it (`array_max` over a filter). The same rows in **12 s, then 6–7 s**: an event goes to
+  1 + lookback / 60 windows, whatever the rate. One stateful operator, a trade's row appears when its minute closes
+  (not a lookback later), and replays change nothing (`collect_set`).
+* **`quote_lookback_s` ★ 120, not 5.** A tier-3 name gets a quote about every 40–70 simulated seconds. 98.9% of a day's
+  trades have one within 120 s; the others have a row with nulls, so `trade_spreads` always has every trade.
+* **No look-ahead.** market-sim's refreshed quote is stamped 1 µs after its trade, so "at or before" never takes it.
+* The effective spread is 2·|price − mid|, exact in DECIMAL, and in basis points of the mid (median ≈ 47 bps).
+* **`GET /spreads`** on the driver compares, for the minutes both queries have closed, the rows with the trades in
+  the bars: equal without late trades. With them the bars drop every trade behind the watermark (the de-duplication
+  does), the spread only those of closed minutes.
+* **Three queries on one executor.** It now has 2 cores (2 task slots), and each query has its own FAIR scheduler
+  pool, so a catch-up batch of one doesn't hold every slot. Measured locally at 200 events/s: 4–6 s per batch for bars
+  and 5–8 s for the spread against the 10 s trigger, 1.1 GiB resident in the executor of the ≈ 1.4 GiB limit.
+  `spread: false` turns the query off.
+* **`bars_1m` has a `checkpoint` column** (so has `trade_spreads`): a restart without its checkpoint writes the same
+  minutes again (R2), and a reconciliation compares one checkpoint's bars.
+
+**Found in the verify (K.5b).**
+* **A restart outlived its request.** "Restart now" answers once the old application is gone, and the driver can take
+  longer to stop than Envoy's default route timeout (15 s). Axum drops a handler when its connection closes: the
+  stream had been deleted, was never created again, and the action had no audit record. The BFF now runs a restart to
+  its end whatever happens to the caller, and the HTTPRoute and oauth2-proxy give this one route 150 s (the BFF waits
+  up to 120 s).
+* **The kind host slept.** The Mac mini entered maintenance sleep about every 48 s when nothing held it awake, which
+  freezes every node: 24 of 40 new connections failed, the KRaft controller kept moving, and the brokers refused a
+  login because their cached Keycloak signing key had expired. With `caffeinate -i -s` running on the Mac, none of
+  this came back. It is the likely cause of the gateway stalls, clock steps, controller churn and stray
+  `Authentication failure`s seen since K.3b.
+
 ### 7.4 Batch reconciliation (K.5b)
 
 `bars_batch.py` reads one simulated day of raw Parquet, de-duplicates on `event_id`, computes bars and compares them
@@ -726,6 +782,38 @@ with `bars_1m`:
 **Expected difference = late drops.** Streaming drops events behind the watermark; batch keeps them. So the
 reconciler asserts equality only when `late_pct = 0`. Otherwise it asserts that the difference equals the dropped
 rows (Spark's `numRowsDroppedByWatermark`), which is experiment S1.
+
+**As built (K.5b).** `reconcile.py` is the job; `bars_batch.py` is its batch half (the raw reader, the lake's object
+names, the day's bars into Iceberg `bars_1m_batch`, replacing the date's partition). Batch and stream share one
+aggregation (`bars_stream.aggregate`), so a difference comes from streaming, not from a second formula.
+
+* **A ledger, because the counters don't last.** `numRowsDroppedByWatermark` restarts at 0 with every driver, and the
+  checkpoint keeps its last 100 batches (17 minutes). So the stream's listener records every micro-batch of `bars_1m`
+  (offsets, watermark, input rows, dropped rows) under `checkpoints/ledger/bars_1m/<checkpoint>/`, 100 batches per
+  object. A batch that runs again after a crash replaces its own line. A driver that dies between a batch's commit and
+  its progress event leaves a hole in the batch ids; the comparison ends there and says so (a new checkpoint from
+  `earliest` starts a new ledger).
+* **Which trades were late is computed, then checked.** The raw rows carry their partition and offset (§7.1), so the
+  ledger gives the micro-batch that read each one. Spark drops a row in batch *N* when its event time is at or before
+  the watermark of batch **N − 1** (with several stateful operators, late rows are judged by the previous batch's
+  watermark). The number of late rows per batch must equal Spark's own count, for every batch.
+* **Three-way comparison.** Per bar: the batch job's (every trade), the same without the late trades, and the stream's.
+  `equal` = the first and last are the same; `explained` = the last two are; anything else is `unexplained`. OHLC,
+  volume and count compare exactly, VWAP within 1e-9.
+* **`difference = dropped − in open minutes − other dates − duplicates`.** Spark counts rows per batch, not per date: a
+  catch-up batch spans dates, a late trade can fall in a minute that isn't closed yet, and a producer's retry of a late
+  trade counts twice. The report has each term; over a finished day they are 0 and the difference is Spark's number.
+* **Only what both sides have finished.** Trades in batches whose offsets the lake covers without a gap (object names,
+  like the console's coverage), and minutes the last of those batches had closed. Trades the stream never read (it
+  started from `latest`, or stopped before) are counted apart.
+* **Poison records** aren't in the lake (DLQ) but are in Spark's input rows: the report shows the number. Fewer input
+  rows than lake rows would mean that retention removed records before Spark read them, and makes the result
+  `unexplained`.
+* **Checked in the build** with the real `market-sim`, `lake-sink`, Kafka and RustFS on a workstation: a day without
+  late events, 117,042 trades and 21,198 bars, all equal; a day with 10% late events over four driver lives (two of
+  them killed), 107,097 trades, difference 327 = dropped 327, 272 bars explained, 0 unexplained.
+* **A local test** (`spark/test_reconcile.py`) runs the real bars query with late trades, retries, a restart and a day
+  change, then breaks things on purpose: a changed bar, a wrong count, a hole in the ledger, a lake that is behind.
 
 ### 7.5 Lab consumers (Rust, K.4)
 
@@ -875,8 +963,8 @@ sink. D53 already named it; K.7 now builds it.
 | market-auditor | 1 | 50m | 128 Mi | K.4+ |
 | lab-consumer | 8 (stopped until used; ~16 Mi each idle, §7.5 for the measured) | 10m each | 32 Mi each (limit 96 Mi) | K.4+ |
 | ch-sink | 1 | 50m | 64 Mi | K.7 |
-| Spark streaming (driver + 1 executor, `1g` each) | on demand | 2 | ≈ 2.8 Gi | K.5+, started from the console |
-| Spark batch | on demand | 2 | ≈ 2.8 Gi | runs and exits; not concurrently with streaming unless `spark.max_concurrent` is raised |
+| Spark streaming (driver + 1 executor, `1g` each; the executor may use 2 cores, K.5b) | on demand | 0.45 (limit 3) | ≈ 2.8 Gi | K.5+, started from the console |
+| Spark batch | on demand | 0.45 (limit 3) | ≈ 2.8 Gi | runs and exits; not concurrently with streaming unless `spark.max_concurrent` is raised |
 | Kafka Exporter (platform) | 1 | 50m | 64 Mi | P8 |
 | Cruise Control (platform) | 1 | 500m | ≈ 0.75 Gi | P9, off by default, switched at runtime |
 
@@ -954,7 +1042,7 @@ examples/11-kafka-markets/
   console/     the SPA (React + TypeScript, Vite); the BFF is crates/kafka-console (Rust, axum; serves the
                built SPA), so UI-only changes retag only the console image
   spark/       bars_stream.py (K.5a; kustomization.yaml makes ConfigMap ex11-spark-jobs), test_bars_stream.py (local
-               test in the platform image), bars_batch.py, reconcile.py (K.5b)
+               test in the platform image), bars_batch.py, reconcile.py, test_reconcile.py (K.5b)
   experiments/ lib.sh (§11.1 levers + evidence), one script per experiment (G6 in K.4, the rest in K.6),
                results/<id>/<UTC>.md (generated; selected ones are quoted in LAB.md)
 ```

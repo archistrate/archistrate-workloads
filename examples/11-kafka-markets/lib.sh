@@ -42,8 +42,9 @@ IMAGE_REPO="ghcr.io/archistrate/workloads/examples/11-kafka-markets/services"
 CONSOLE_IMAGE_REPO="ghcr.io/archistrate/workloads/examples/11-kafka-markets/kafka-console"
 JOB_CA_SECRET="ex11-lab-kafka-ca"
 BUCKET="$EX_NAMESPACE"
-# RustFS policies per ServiceAccount (DESIGN §4.3): lake-sink and kafka-console (K.4a), spark (K.5).
-RUSTFS_GRANTS=("lake-sink raw/:rw" "spark checkpoints/:rw raw/:ro" "kafka-console *:ro")
+# RustFS policies per ServiceAccount (DESIGN §4.3): lake-sink and kafka-console (K.4a), spark (K.5;
+# reports/ holds the reconcile runs' results).
+RUSTFS_GRANTS=("lake-sink raw/:rw" "spark checkpoints/:rw raw/:ro reports/:rw" "kafka-console *:ro")
 RUSTFS_SAS=(lake-sink spark kafka-console)
 KAFKA_TOPICS_FILE="$EX_DIR/prereq/kafka-topics.yaml"
 # Iceberg namespace lakehouse.ex11_markets and nothing else (DESIGN §4.3, K.5a):

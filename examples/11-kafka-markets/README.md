@@ -57,6 +57,13 @@ The **Lake** page lists the table's Iceberg snapshots from Polaris. `deploy.sh` 
 Polaris principal per identity (`_lib/polaris.sh`), limited to that namespace; `teardown.sh` removes the tables,
 namespace and principals.
 
+**What it adds (K.5b):** the batch half of "batch and stream". A third query of the same application gives every trade
+its security's latest quote at or before it and the **effective spread** (Iceberg `trade_spreads`). The Lab's **Spark:
+reconcile** panel runs [spark/reconcile.py](spark/reconcile.py) for a simulated date: a batch job recomputes the day's
+bars from the raw lake ([spark/bars_batch.py](spark/bars_batch.py), Iceberg `bars_1m_batch`) and compares them with the
+stream's. Without late events they are equal. With them the difference is exactly the trades Spark dropped behind the
+watermark (`numRowsDroppedByWatermark`), shown bar by bar.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
 console (K.2–K.3b), the lake sink and auditor (K.4a) and lab consumers (K.4b), Spark (K.5a bars, K.5b reconciliation), the
 experiments (K.6) and ClickHouse (K.7).
@@ -105,6 +112,9 @@ flowchart LR
   SPK -- bars --> BARS[(ex11.markets.bars.1m.v1)]
   SPK -- checkpoints, web identity --> S3
   CON -- driver progress :8090 --> SPK
+  CON -- one run per request --> REC[SparkApplication ex11-reconcile-…<br/>batch against stream, K.5b]
+  S3 -- raw trades, the stream's ledger --> REC -- report --> S3
+  ICE -- bars_1m --> REC -- bars_1m_batch --> ICE
   CON -- table metadata, reader principal --> ICE
 ```
 
@@ -248,7 +258,18 @@ the append-only audit topic, empty groups only), and the role.
   largest batch, rows dropped by the watermark, the watermark and the state size. **Check the Iceberg table** counts
   bars, duplicate (security, minute) keys and minutes without a bar per simulated date on the running application,
   next to the latest snapshots' streaming query id and epoch. Audited as `lab-spark-start`, `lab-spark-restart`,
-  `lab-spark-stop`.
+  `lab-spark-stop`. K.5b adds `spread` (★ on: the spread query) and `quote_lookback_s` (★ 120 simulated seconds, the
+  oldest quote a trade is compared with); **Check the spreads** counts the trades with and without a quote, and
+  compares their number with the trades in the bars.
+* **Spark: reconcile** (K.5b, DESIGN §7.4): pick a simulated date the lake has and a checkpoint of the bars stream, and
+  **Reconcile**. One run is one `SparkApplication` (`ex11-reconcile-<UTC time>`) that ends after a minute or two; its
+  report stays in the bucket (`reports/reconcile/`), and the operator drops the application after an hour. The result
+  is `equal`, `explained` (late trades, and nothing else), `unexplained`, or nothing to compare yet, with the numbers
+  behind it and sample bars side by side. **One Spark application runs at a time** (`CONSOLE_SPARK_MAX_CONCURRENT`,
+  memory): stop the bars stream first; a run can be cancelled. Audited as `lab-spark-reconcile` and
+  `lab-spark-reconcile-cancel`. To see S1: start the stream, set market-sim's `late_pct` to 10 and `late_max_s` to 600
+  for a minute, set them back, wait a minute, stop the stream, reconcile the date. The lake follows its open batches
+  (★ up to 5 min of record time), so a run right after the stop compares up to where the lake ends and says so.
 * **Platform (read-only):** Cruise Control (switched by a platform script, P9, because it rolls the shared brokers),
   Kafka Exporter, the metrics reporter, and whether Prometheus scrapes the lab's consumers (PodMonitor `ex11-lab`).
 * Changes that disrupt the data (`universe`, `seed`, `delivery`, `partitioner`, `key_mode`, and a preset or reset
@@ -321,12 +342,15 @@ lab lab evidence --group ex11.lab-consumer.demo --topic ex11.markets.trades.v1  
 lab console-bff control --component spark-bars --spec '{"max_offsets_per_trigger": 500}'   # applies at the next start
 ```
 
-The Spark job's pipeline runs locally (no Kafka, no Polaris: text files in, a Hadoop Iceberg catalog out) in the
-platform image:
+The Spark jobs' pipelines run locally (no Kafka, no Polaris: text files in, a Hadoop Iceberg catalog out) in the
+platform image. The second test runs the bars query with late trades and reconciles it, so the watermarks and the
+numbers of dropped rows are Spark's own:
 
 ```bash
 docker run --rm -v "$PWD/examples/11-kafka-markets/spark:/jobs:ro" \
   ghcr.io/archistrate/images/spark:4.0.4-1 /opt/spark/bin/spark-submit /jobs/test_bars_stream.py
+docker run --rm -v "$PWD/examples/11-kafka-markets/spark:/jobs:ro" \
+  ghcr.io/archistrate/images/spark:4.0.4-1 /opt/spark/bin/spark-submit /jobs/test_reconcile.py
 ```
 
 ## Experiments (K.4b: G6; K.6: the rest)
@@ -489,6 +513,23 @@ consumers panel.
   ok   admin: a new checkpoint from earliest duplicates bars, in micro-batches of at most 500 records (R2, B5)
   ok   admin: the spec back to the Git defaults, then Stop: no SparkApplication, no Spark pod
   ok   every Spark action of this run is in ex11.lab.audit.v1 (ok, denied, error)
+==> Console (K.5b): the spread, and batch against stream (S1)
+  ok   viewer: the reconcile panel lists the lake's dates and the stream's checkpoints
+  ok   the BFF refuses a viewer's run, a bad date, a date without trades and an unknown checkpoint
+  ok   admin: lake-sink closes a batch every 20 s of record time (the lake follows the stream)
+  ok   market-sim produces (a simulated day, not the night)
+  ok   admin: a new checkpoint replays the topics from earliest: bars and spreads catch up
+  ok   every trade has its spread row: the latest quote at or before it, within 120 s (over 90% have one)
+  ok   a reconcile run is refused while the stream runs (409, spark.max_concurrent)
+  ok   admin: the bars stream stops
+  ok   a replayed window without late events: the batch job's bars equal the stream's
+  ok   market-sim produces (a simulated day, not the night)
+  ok   admin: with 10% late events the stream drops trades behind its watermark
+  ok   admin: the bars stream stops again
+  ok   with late events, batch - stream is exactly Spark's numRowsDroppedByWatermark, every bar explained (S1)
+  ok   viewer: Polaris has trade_spreads and bars_1m_batch
+  ok   admin: the stream's and the sink's specs back to the Git defaults; no Spark pod
+  ok   every reconcile action of this run is in ex11.lab.audit.v1 (ok, denied, error)
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
   ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
@@ -517,7 +558,9 @@ checks wait out the night between simulated days (up to 6 minutes) because no ba
 K.4b checks add about 3 minutes: two short G6 runs (20,000 events each), and the cleanup of a static member's group
 waits out its 45 s session. The K.5a checks add 15–25 minutes: each start of the Spark application takes 1–3 minutes
 (the first one also pulls the Spark image), the driver kill waits out the operator's 15 s restart back-off, and the
-`latest` case stays down for 60 s so the gap spans several simulated minutes. The
+`latest` case stays down for 60 s so the gap spans several simulated minutes. The K.5b checks start the application
+four more times (two streams, two reconcile runs) and wait 90 s after the late events, so the watermark closes their
+minutes and the lake's batches close. The
 audit checks read the audit topic from its end offset at the start of their section, not from a workstation
 timestamp: kind's Docker VM clock drifts (it was 5 s behind), and reads that lose their connection to the remote
 kind host (HTTP 000) are retried.
@@ -532,12 +575,12 @@ kind host (HTTP 000) are retried.
 | lake-sink | `ex-11-kafka-markets-lake-sink` | `lake-sink` (group `ex11.lake-sink`, static membership; writes the DLQs); S3 by web identity as ServiceAccount `lake-sink` (RustFS policy `raw/` read-write) |
 | lab-consumer | `ex-11-kafka-markets-lab-consumer` | the 8 lab consumers: groups `ex11.lab-consumer.<name>` (control reader `ex11.lab-consumer.reader`), reading `ex11.markets.*` and `ex11.scratch.*`, writing `<topic>.out` (scratch) in transactions `ex11.lab-consumer.<instance>`; reads its own status on the state topic |
 | ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
-| spark | `ex-11-kafka-markets-spark` | the Spark bars stream: OAuth-over-PLAIN (the broker exchanges the client id and secret), reads trades (`groupIdPrefix` `ex11.spark`, offsets in the checkpoint), writes `ex11.markets.bars.1m.v1`; Polaris principal `service-account-ex-11-kafka-markets-spark` (writer on `lakehouse.ex11_markets`); S3 checkpoints by web identity as ServiceAccount `spark` (RustFS policy `checkpoints/` read-write) |
+| spark | `ex-11-kafka-markets-spark` | the Spark bars stream: OAuth-over-PLAIN (the broker exchanges the client id and secret), reads trades and quotes (`groupIdPrefix` `ex11.spark`, offsets in the checkpoint), writes `ex11.markets.bars.1m.v1`; Polaris principal `service-account-ex-11-kafka-markets-spark` (writer on `lakehouse.ex11_markets`); S3 by web identity as ServiceAccount `spark` (RustFS policy: `checkpoints/` and `reports/` read-write, `raw/` read-only) |
 
 The console's **sign-in** client `ex-11-kafka-markets-console` is separate: oauth2-proxy runs the authorization-code
 flow with it, and the BFF accepts only access tokens issued to it (`azp`) that carry `kafka-viewer` or
 `kafka-admin`. Its Kafka reads use the `console-bff` identity above, and its ServiceAccount `kafka-console` reads the
-Strimzi resources in `kafka` and creates and deletes the bars stream's `SparkApplication` here
+Strimzi resources in `kafka` and creates and deletes the `SparkApplication`s of the bars stream and the reconcile runs here
 (`prereq/console-rbac.yaml`). The same Keycloak client, with realm role `polaris-ex-11-kafka-markets-reader` mapped
 into its tokens, is the BFF's Polaris principal (read-only metadata of `lakehouse.ex11_markets`).
 

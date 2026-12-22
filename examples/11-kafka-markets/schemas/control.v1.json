@@ -189,7 +189,11 @@
         "starting_offsets": {"enum": ["earliest", "latest"], "title": "Starting offsets",
                              "description": "Where a query without a checkpoint starts. A query with its checkpoint always resumes from it."},
         "checkpoint": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$", "title": "Checkpoint",
-                       "description": "The checkpoint directory name under checkpoints/<query>/. A new name starts both queries without a checkpoint (experiment R2): latest leaves a gap, earliest duplicates bars."}
+                       "description": "The checkpoint directory name under checkpoints/<query>/. A new name starts every query without a checkpoint (experiment R2): latest leaves a gap, earliest duplicates bars."},
+        "spread": {"type": "boolean", "title": "Effective spread",
+                   "description": "Also run the spread query: each trade with its security's latest quote at or before it, into Iceberg trade_spreads (K.5b)."},
+        "quote_lookback_s": {"type": "integer", "minimum": 10, "maximum": 600, "title": "Quote lookback (simulated s)",
+                             "description": "The oldest quote a trade is compared with. A trade without one has no spread. Every event is kept in 1 + lookback / 60 windows."}
       }
     }
   }

@@ -347,6 +347,10 @@ pub struct SparkBarsSpec {
     pub starting_offsets: Option<StartingOffsets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote_lookback_s: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -358,6 +362,10 @@ pub struct SparkBarsKnobs {
     pub starting_offsets: StartingOffsets,
     /// The checkpoint directory name under `checkpoints/<query>/`.
     pub checkpoint: String,
+    /// Run the spread query (trades as-of quotes) next to the bars.
+    pub spread: bool,
+    /// The oldest quote a trade is compared with, simulated seconds.
+    pub quote_lookback_s: u32,
 }
 
 impl Default for SparkBarsKnobs {
@@ -368,6 +376,8 @@ impl Default for SparkBarsKnobs {
             watermark_s: 120,
             starting_offsets: StartingOffsets::Earliest,
             checkpoint: "main".into(),
+            spread: true,
+            quote_lookback_s: 120,
         }
     }
 }
@@ -410,6 +420,13 @@ impl SparkBarsKnobs {
             )?,
             starting_offsets: s.starting_offsets.unwrap_or(self.starting_offsets),
             checkpoint,
+            spread: s.spread.unwrap_or(self.spread),
+            quote_lookback_s: in_range(
+                "quote_lookback_s",
+                s.quote_lookback_s.unwrap_or(self.quote_lookback_s),
+                10,
+                600,
+            )?,
         })
     }
 }

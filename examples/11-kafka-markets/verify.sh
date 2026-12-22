@@ -51,6 +51,13 @@
 # micro-batches bounded by maxOffsetsPerTrigger (B5). Stop needs the typed
 # confirmation; every Spark action is audited. teardown.sh removes the tables,
 # the namespace and the principals.
+# K.5b (the spread, batch against stream): a new checkpoint replays the topics;
+# every trade of the closed minutes has its spread row, with the latest quote at
+# or before it. One Spark application at a time: a reconcile run is refused while
+# the stream runs, and a start while a run does. For the replayed window without
+# late events the batch job's bars equal the stream's; after 10% late events,
+# batch - stream is exactly Spark's numRowsDroppedByWatermark, every bar
+# explained (S1). The runs are audited; both specs go back to the Git defaults.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -1135,6 +1142,118 @@ check "admin: a new checkpoint from earliest duplicates bars, in micro-batches o
   spark_earliest_duplicates_in_bounded_batches
 check "admin: the spec back to the Git defaults, then Stop: no SparkApplication, no Spark pod" spark_stops
 check "every Spark action of this run is in $AUDIT (ok, denied, error)" spark_audited
+
+ex_log "Console (K.5b): the spread, and batch against stream (S1)"
+REC_OFF0="$(audit_end)"
+RP=/lab/spark-reconcile
+CP="s1-$RUN"
+rec() { api viewer "$RP" "$@"; } # [jq filter]
+rec_view() { # the lake's dates and the checkpoints with a ledger (K.5a's runs wrote theirs)
+  rec '.dates != [] and (.checkpoints | index("main")) and .max_concurrent == 1 and .active == [] and .default_checkpoint == "main"' >/dev/null
+}
+rec_refusals() { # a viewer; a bad date; a date the lake hasn't; a checkpoint the stream never ran with
+  sends viewer 403 POST "$RP" '{"sim_date":"2026-01-05"}' '.error | contains("kafka-admin")' \
+    && sends admin 400 POST "$RP" '{"sim_date":"2026-1-5"}' '.error | contains("YYYY-MM-DD")' \
+    && sends admin 404 POST "$RP" '{"sim_date":"1999-01-04"}' '.error | contains("no trades")' \
+    && sends admin 404 POST "$RP" '{"sim_date":"'"$(rec '.dates[0]')"'","checkpoint":"never-ran"}' '.error | contains("never-ran")' \
+    && sends admin 404 DELETE "$RP/19990104-000000" '{}'
+}
+SPARK_CAUGHT_UP="$SPARK_UP"' and .spark.progress.ledger_error == null
+  and .spark.progress.queries.bars_1m.last.input_rows < 5000 and (.spark.progress.queries.spread.batches // 0) >= 2
+  and .spark.progress.queries.spread.last.input_rows < 20000'
+s1_replay() { # a new checkpoint from earliest: every retained trade and quote again
+  sends admin 200 PATCH "$SP" '{"spec":{"checkpoint":"'"$CP"'"},"confirm":"spark-bars"}' '.disruptive == ["checkpoint"]' \
+    && sends admin 200 POST "$SP/start" '{}' '.knobs.checkpoint == "'"$CP"'" and .knobs.spread and .knobs.starting_offsets == "earliest"' \
+    && spark_until 900 "$SPARK_CAUGHT_UP"
+}
+spreads_right() { # a row per trade of the bars' closed minutes; the quote never after its trade, at most 120 s before
+  local deadline=$((SECONDS + 420)) c=""
+  while (( SECONDS < deadline )); do
+    c="$(api viewer "$SP/spreads" 2>/dev/null)" && jq -e '.checkpoint == "'"$CP"'" and .compared_trades > 0
+      and .compared_trades == .trades_in_bars and .duplicates == 0 and .quote_after_trade == 0
+      and .max_quote_age_ms <= 120000 and .with_quote > 0.9 * .trades and .median_effective_spread_bps > 0' <<<"$c" >/dev/null \
+      && { printf '    %s\n' "$(jq -c 'del(.table)' <<<"$c")" >&2; return 0; }
+    sleep 10
+  done
+  printf '    not reached in 420 s: %s\n' "$(jq -c . <<<"$c" 2>/dev/null)" >&2
+  return 1
+}
+one_at_a_time() { # no reconcile run next to the stream
+  sends admin 409 POST "$RP" '{"sim_date":"'"$(rec '.dates[0]')"'"}' '.error | contains("ex11-bars-stream") and contains("max_concurrent")'
+}
+s1_stops() {
+  sends admin 200 POST "$SP/stop" '{"confirm":"spark-bars"}' '.stopped' && spark_until 180 '(.spark.running | not)'
+}
+reconciles() { # <sim_date> <jq predicate on the report>: one run for checkpoint $CP, and its report
+  local id deadline=$((SECONDS + 900)) v r=""
+  sends admin 200 POST "$RP" '{"sim_date":"'"$1"'","checkpoint":"'"$CP"'"}' '.checkpoint == "'"$CP"'"' || return 1
+  id="$(jq -r .run_id "$JAR_DIR/send")"
+  sends admin 409 POST "$SP/start" '{}' '.error | contains("ex11-reconcile-")' || return 1
+  while (( SECONDS < deadline )); do
+    if v="$(rec 2>/dev/null)"; then
+      r="$(jq -c --arg id "$id" '.reports[] | select(.run_id == $id)' <<<"$v")"
+      [[ -n "$r" ]] && jq -e --arg id "$id" 'any(.runs[]; .run_id == $id and .over and (.failed | not))' <<<"$v" >/dev/null && break
+      jq -e --arg id "$id" 'any(.runs[]; .run_id == $id and .failed)' <<<"$v" >/dev/null && break
+    fi
+    sleep 10
+  done
+  printf '    run %s: %s\n' "$id" "$(jq -c '{verdict, error, bars, trades, dropped, input, scope}' <<<"${r:-null}" | head -c 1100)" >&2
+  [[ -n "$r" ]] && jq -e "$2" <<<"$r" >/dev/null
+}
+batch_equals_stream() { # a replayed window without late events
+  reconciles "$(rec '.dates[0]')" '.verdict == "equal" and .bars.compared > 0 and .bars.equal == .bars.compared
+    and .trades.difference == 0 and .dropped.dropped_by_watermark == 0'
+}
+late_trades_dropped() { # the same checkpoint again, with 10% of the events up to 600 s late; then 90 s without
+  sends admin 200 POST "$SP/start" '{}' '.knobs.checkpoint == "'"$CP"'"' \
+    && spark_until 900 "$SPARK_CAUGHT_UP" \
+    && sends admin 200 PATCH "$LAB_PATH" '{"spec":{"late_pct":10,"late_max_s":600}}' '.disruptive == []' \
+    && spark_until 900 '.spark.progress.queries.bars_1m.rows_dropped_by_watermark >= 50' || return 1
+  S1_DATE="$(spk | jq -r '.spark.progress.queries.bars_1m.last.watermark[:10]')"
+  printf '    late trades on %s\n' "$S1_DATE" >&2
+  sends admin 200 PATCH "$LAB_PATH" '{"spec":{"late_pct":null,"late_max_s":null}}' && sleep 90
+}
+difference_is_the_drops() { # S1: batch - stream = Spark's numRowsDroppedByWatermark, bar by bar
+  reconciles "$S1_DATE" '.verdict == "explained" and .bars.explained > 0 and .bars.unexplained == 0
+    and .dropped.batches_that_disagree == [] and .dropped.dropped_by_watermark > 0 and .trades.difference > 0
+    and .trades.difference == (.dropped | .dropped_by_watermark - .in_open_minutes - .other_dates - .late_duplicates)'
+}
+k5b_tables() { # the spreads and the batch job's bars, next to bars_1m
+  api viewer /lake/iceberg '[.tables[].name] | contains(["bars_1m", "bars_1m_batch", "trade_spreads"])' >/dev/null
+}
+s1_resets() { # the bars stream and the sink back to the Git defaults
+  sends admin 200 DELETE "$SP" '{"confirm":"spark-bars"}' '.reset' \
+    && sends admin 200 DELETE "$SINK_PATH" '{"confirm":"lake-sink"}' '.reset' || return 1
+  [[ -z "$(kubectl -n "$EX_NAMESPACE" get pod -l ex11.lab/spark=true -o name)" ]] \
+    || kubectl -n "$EX_NAMESPACE" wait --for=delete pod -l ex11.lab/spark=true --timeout=180s >/dev/null 2>&1
+}
+rec_audited() {
+  local a
+  a="$(api viewer "/topics/$AUDIT/messages?partition=0&offset=$REC_OFF0&limit=500&filter=lab/spark-reconcile")" || return 1
+  printf '    %s\n' "$(jq -c '[.records[].value.data | "\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
+  jq -e --arg viewer "$(console_user viewer)" '[.records[].value.data] as $r
+    | all(.records[]; .schema == "audit.v1" and .schema_error == null)
+    and ([$r[] | select(.action == "lab-spark-reconcile" and .result == "ok" and .after.run_id != null)] | length) >= 2
+    and any($r[]; .action == "lab-spark-reconcile" and .result == "denied" and .username == $viewer)
+    and any($r[]; .action == "lab-spark-reconcile" and .result == "error")' <<<"$a" >/dev/null
+}
+S1_DATE=""
+check "viewer: the reconcile panel lists the lake's dates and the stream's checkpoints" rec_view
+check "the BFF refuses a viewer's run, a bad date, a date without trades and an unknown checkpoint" rec_refusals
+check "admin: lake-sink closes a batch every 20 s of record time (the lake follows the stream)" sink_fast_batches
+check "market-sim produces (a simulated day, not the night)" market_day
+check "admin: a new checkpoint replays the topics from earliest: bars and spreads catch up" s1_replay
+check "every trade has its spread row: the latest quote at or before it, within 120 s (over 90% have one)" spreads_right
+check "a reconcile run is refused while the stream runs (409, spark.max_concurrent)" one_at_a_time
+check "admin: the bars stream stops" s1_stops
+check "a replayed window without late events: the batch job's bars equal the stream's" batch_equals_stream
+check "market-sim produces (a simulated day, not the night)" market_day
+check "admin: with 10% late events the stream drops trades behind its watermark" late_trades_dropped
+check "admin: the bars stream stops again" s1_stops
+check "with late events, batch - stream is exactly Spark's numRowsDroppedByWatermark, every bar explained (S1)" difference_is_the_drops
+check "viewer: Polaris has trade_spreads and bars_1m_batch" k5b_tables
+check "admin: the stream's and the sink's specs back to the Git defaults; no Spark pod" s1_resets
+check "every reconcile action of this run is in $AUDIT (ok, denied, error)" rec_audited
 
 ex_log "Console negative checks"
 check "nobody ($(console_user nobody), no Kafka role) is refused by oauth2-proxy (403)" signs_in nobody 403

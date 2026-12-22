@@ -271,6 +271,8 @@ pub fn components() -> Vec<Component> {
                 "watermark_s",
                 "starting_offsets",
                 "checkpoint",
+                "spread",
+                "quote_lookback_s",
             ]
             .into_iter()
             .map(|f| (f, NEXT_START))
@@ -282,7 +284,8 @@ pub fn components() -> Vec<Component> {
                     name: "default",
                     description: "every setting back to the Git defaults (checkpoint main)",
                     patch: json!({"max_offsets_per_trigger": null, "trigger_s": null,
-                                  "watermark_s": null, "starting_offsets": null, "checkpoint": null}),
+                                  "watermark_s": null, "starting_offsets": null, "checkpoint": null,
+                                  "spread": null, "quote_lookback_s": null}),
                 },
                 Preset {
                     name: "small-batches",

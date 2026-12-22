@@ -102,6 +102,52 @@ pub struct CoverageQuery {
     pub topic: Option<String>,
 }
 
+/// One level of the bucket, complete: the prefixes and the keys right under `prefix`.
+pub async fn level(l: &Lake, prefix: &str) -> Result<(Vec<String>, Vec<String>), ApiError> {
+    let (mut prefixes, mut keys) = (vec![], vec![]);
+    let mut token = None;
+    loop {
+        let page =
+            l.s3.list_objects_v2()
+                .bucket(&l.bucket)
+                .prefix(prefix)
+                .delimiter("/")
+                .set_continuation_token(token)
+                .send()
+                .await
+                .map_err(|e| s3_error(&format!("listing s3://{}/{prefix}", l.bucket), e))?;
+        prefixes.extend(
+            page.common_prefixes()
+                .iter()
+                .filter_map(|p| p.prefix().map(str::to_owned)),
+        );
+        keys.extend(
+            page.contents()
+                .iter()
+                .filter_map(|o| o.key().map(str::to_owned)),
+        );
+        token = page.next_continuation_token().map(str::to_owned);
+        if token.is_none() {
+            return Ok((prefixes, keys));
+        }
+    }
+}
+
+/// A small JSON object of the bucket.
+pub async fn json_object(l: &Lake, key: &str) -> Result<Value, ApiError> {
+    let what = format!("reading s3://{}/{key}", l.bucket);
+    let out =
+        l.s3.get_object()
+            .bucket(&l.bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|e| s3_error(&what, e))?;
+    let body = out.body.collect().await.map_err(|e| s3_error(&what, e))?;
+    serde_json::from_slice(&body.into_bytes())
+        .map_err(|e| ApiError::Upstream(anyhow::anyhow!("{what}: {e}")))
+}
+
 /// Every lake object of `topic`: (key, size).
 async fn objects_of(s: &Shared, topic: &str) -> Result<(Vec<(String, u64)>, bool), ApiError> {
     let l = &s.lake;
