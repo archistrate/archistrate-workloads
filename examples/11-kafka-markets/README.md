@@ -353,13 +353,25 @@ docker run --rm -v "$PWD/examples/11-kafka-markets/spark:/jobs:ro" \
   ghcr.io/archistrate/images/spark:4.0.4-1 /opt/spark/bin/spark-submit /jobs/test_reconcile.py
 ```
 
-## Experiments (K.4b: G6; K.6: the rest)
+## Experiments
+
+**[LAB.md](LAB.md) is the lab guide:** the questions by theme, how to run them and what to do with the results.
 
 Each script makes a prediction, drives the lab through the console's API as the admin throwaway user (the same calls
 as the Lab area, so each step is audited and marked on the timeline), collects its own evidence and writes
 `experiments/results/<id>/<UTC>.md` (Prediction, Parameters, Steps, Observations, a blank Explanation with prompts,
-Production takeaway), the lag samples as `.csv` and a summary as `.json` (DESIGN §11.1). The levers and helpers are in
-[experiments/lib.sh](experiments/lib.sh). Results are not committed; LAB.md (K.6) quotes the runs worth keeping.
+Production takeaway), the lag samples as `.csv` and the evidence as `.json` (DESIGN §11.1). The levers are in
+[experiments/lib.sh](experiments/lib.sh), what the K.6 scripts share in
+[experiments/framework.sh](experiments/framework.sh). Results are not committed; LAB.md quotes the runs worth keeping.
+
+```bash
+examples/11-kafka-markets/experiments/run-all.sh groups     # a theme: groups delivery replay backpressure state admin
+examples/11-kafka-markets/experiments/run-all.sh B2 S4      # or single experiments
+examples/11-kafka-markets/experiments/D6.sh --help
+```
+
+They need what `verify.sh` needs, plus the right to patch the example's `KafkaUser` (B2, B3) and Keycloak's admin
+(A2). Everything they change is restored when they exit.
 
 **G6, stop one of two consumers** (DESIGN §11.1): 100,000 events into a fresh 6-partition scratch topic,
 `lab-consumer-0` and `-1` in a fresh group (cooperative-sticky, auto-commit 5 s, 2 ms per record), the variant on

@@ -220,7 +220,7 @@ export function LabConsumers({ c, onDone }: { c: LabComponent; onDone: () => voi
 
 // ---------------------------------------------------------------- publish N events
 
-const RUN_FIELDS = ["count", "seed", "universe", "key_mode", "delivery", "acks", "linger_ms", "partitioner"] as const;
+const RUN_FIELDS = ["count", "seed", "universe", "key_mode", "delivery", "acks", "linger_ms", "partitioner", "buffer_kb", "on_full"] as const;
 
 function runEnded(r: LabRun): boolean {
   if (!r.control || r.control.reset) return true;
@@ -385,6 +385,13 @@ export function Runs({ runs, root, onDone }: { runs: LabRun[]; root: JsonSchema;
                   {r.state ? phaseBadge(r.state.phase) : "–"}
                   {r.control?.reset && <Badge kind="warn">cancelled</Badge>}
                   {r.state?.message && <span className="muted small"> {r.state.message}</span>}
+                  {(r.state?.dropped ?? 0) > 0 && <Badge kind="warn">{num(r.state?.dropped ?? 0)} dropped</Badge>}
+                  {r.state?.producer && (
+                    <div className="muted small">
+                      {r.state.producer.records_per_batch} records/batch, {bytes(r.state.producer.sent_bytes)} sent, waited{" "}
+                      {Math.round(r.state.producer.queue_ms_avg)} ms, throttled up to {r.state.producer.throttle_ms_max} ms
+                    </div>
+                  )}
                 </td>
                 <td className="small">{clock(r.state?.started_at)}</td>
                 <td className="small">{clock(r.state?.finished_at)}</td>

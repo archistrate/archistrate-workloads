@@ -4,6 +4,8 @@
 //!
 //! Every check prints what it saw and exits 0 (as expected) or 1 (not); 2 is an error.
 
+mod instruments;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -140,6 +142,58 @@ enum Cmd {
         #[arg(long)]
         since: Option<String>,
     },
+    /// Read TOPIC to its end: duplicates, missing seqs, per-key order and placement, a content hash.
+    Audit {
+        #[arg(long)]
+        topic: String,
+        /// Also count the records of open and aborted transactions.
+        #[arg(long)]
+        read_uncommitted: bool,
+    },
+    /// Copy SOURCE into the scratch topic TARGET in transactions, aborting every Nth, then hold
+    /// one open: what each isolation level sees (experiment D3).
+    TxCopy {
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        target: String,
+        /// Records per transaction.
+        #[arg(long, default_value_t = 500)]
+        batch: usize,
+        #[arg(long, default_value_t = 4)]
+        abort_every: usize,
+        /// Seconds the last transaction stays open (under transaction.timeout.ms, 60 s).
+        #[arg(long, default_value_t = 10)]
+        hold_s: u64,
+    },
+    /// Create the compacted scratch topic TOPIC, fill it and watch the cleaner (experiment S4).
+    Compaction {
+        #[arg(long)]
+        topic: String,
+        #[arg(long, default_value_t = 5000)]
+        segment_ms: u64,
+        /// Give up after this many seconds.
+        #[arg(long, default_value_t = 300)]
+        within: u64,
+    },
+    /// Commit GROUP's offsets on TOPIC at the first record at or after TIMESTAMP (experiment R1).
+    ResetGroup {
+        #[arg(long)]
+        group: String,
+        #[arg(long)]
+        topic: String,
+        /// RFC 3339.
+        #[arg(long)]
+        timestamp: String,
+    },
+    /// Write to the scratch topic TOPIC once a second with one producer for SECONDS, past its
+    /// token's lifetime (experiment A2).
+    Reauth {
+        #[arg(long)]
+        topic: String,
+        #[arg(long)]
+        seconds: u64,
+    },
     /// Delete the consumer groups and topics with these prefixes.
     Cleanup {
         #[arg(long, default_value = "ex11.")]
@@ -238,6 +292,37 @@ async fn run(cmd: Cmd) -> Result<bool> {
         } => consume(&env, &group, &topic, &protocol, seconds, rate),
         Cmd::List { prefix } => list(&env, &prefix, true).map(|_| true),
         Cmd::Cleanup { groups, topics } => cleanup(&env, &groups, &topics).await,
+        Cmd::Audit {
+            topic,
+            read_uncommitted,
+        } => instruments::audit(&env, &topic, !read_uncommitted),
+        Cmd::TxCopy {
+            source,
+            target,
+            batch,
+            abort_every,
+            hold_s,
+        } => {
+            let o = instruments::TxCopy {
+                source,
+                target,
+                batch,
+                abort_every,
+                hold_s,
+            };
+            instruments::tx_copy(&env, &o).await
+        }
+        Cmd::Compaction {
+            topic,
+            segment_ms,
+            within,
+        } => instruments::compaction(&env, &topic, segment_ms, within).await,
+        Cmd::ResetGroup {
+            group,
+            topic,
+            timestamp,
+        } => instruments::reset_group(&env, &group, &topic, &timestamp),
+        Cmd::Reauth { topic, seconds } => instruments::reauth(&env, &topic, seconds).await,
         Cmd::Evidence {
             group,
             topic,

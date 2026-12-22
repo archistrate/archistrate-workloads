@@ -8,6 +8,8 @@
 #                              the pods the console's SparkApplication creates,
 #                              label ex11.lab/spark=true; K.5a)
 #   Spark driver               :8090 <- kafka-console (the job's progress endpoint)
+#   any pod labelled ex11.lab/isolated=true: no egress at all (experiment G8 cuts a
+#                              consumer off the network; nothing carries the label otherwise)
 # Egress stays open: Kafka, Keycloak, RustFS and Prometheus admit this
 # namespace by name (platform ADR 0010) and authorize per identity.
 apiVersion: networking.k8s.io/v1
@@ -120,3 +122,14 @@ spec:
               app.kubernetes.io/name: kafka-console
       ports:
         - {protocol: TCP, port: 8090}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: lab-isolated
+spec:
+  podSelector:
+    matchLabels:
+      ex11.lab/isolated: "true"
+  policyTypes: [Egress]
+  egress: []

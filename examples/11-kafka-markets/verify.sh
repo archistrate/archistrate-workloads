@@ -98,6 +98,7 @@ runtime_tracked() {
     && tracked "" ServiceAccount serviceaccounts market-sim \
     && tracked external-secrets.io ExternalSecret externalsecrets kafka-cluster-ca \
     && tracked networking.k8s.io NetworkPolicy networkpolicies default-deny-ingress \
+    && tracked networking.k8s.io NetworkPolicy networkpolicies lab-isolated \
     && tracked "" ConfigMap configmaps ex11-spark-jobs
 }
 console_ready() {

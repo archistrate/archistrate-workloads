@@ -557,6 +557,19 @@ export interface RunState {
   started_at: string;
   finished_at?: string;
   message?: string;
+  dropped?: number;
+  // librdkafka's statistics of the run (B2, B3, B6).
+  producer?: {
+    seconds: number;
+    queue_full: number;
+    blocked_ms: number;
+    throttle_ms_max: number;
+    queue_ms_avg: number;
+    queue_ms_max: number;
+    rtt_ms_avg: number;
+    sent_bytes: number;
+    records_per_batch: number;
+  };
 }
 
 // market-sim's bounded runs (K.4b): key market-sim/run/<id>.

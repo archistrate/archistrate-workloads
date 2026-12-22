@@ -14,6 +14,7 @@
 //! | `EX11_INSTANCE` | `group.instance.id` and the state key (default `lake-sink-0`) |
 //! | `EX11_GROUP` | the consumer group (default `ex11.lake-sink`) |
 //! | `EX11_HTTP_ADDR` | `/healthz`, `/readyz`, `/metrics` (off when empty) |
+//! | `EX11_RAW_PREFIX` | the lake prefix (default `raw/`); one below it makes a replay (R1): no status record, no DLQ writes |
 //! | `EX11_ROTATE_WALL_CLOCK` | `true`: experiment D5's negative control (overlapping objects) |
 //! | `EX11_KAFKA_*`, `EX11_OIDC_*` | Kafka (`ex11_common::kafka`) |
 //! | `AWS_*`, `EX11_S3_*` | S3 (`ex11_common::s3`) |
@@ -54,6 +55,18 @@ struct Cli {
     /// Experiment D5's negative control: close batches on wall-clock age too.
     #[arg(long, env = "EX11_ROTATE_WALL_CLOCK")]
     rotate_wall_clock: bool,
+    /// Write under this prefix instead of `raw/` (it must be below it: the RustFS policy's scope).
+    /// A replay next to the running sink: it reports no status and leaves the DLQ alone.
+    #[arg(long, env = "EX11_RAW_PREFIX", default_value = ex11_common::lake::RAW_PREFIX, value_parser = raw_prefix)]
+    prefix: String,
+}
+
+fn raw_prefix(p: &str) -> Result<String, String> {
+    if p.starts_with(ex11_common::lake::RAW_PREFIX) && p.ends_with('/') && !p.contains("//") {
+        Ok(p.to_owned())
+    } else {
+        Err(format!("{p:?} must be raw/ or raw/<path>/"))
+    }
 }
 
 #[tokio::main]
@@ -127,11 +140,15 @@ async fn run(cli: Cli) -> Result<()> {
             s3,
             bucket,
             dlq,
+            prefix: cli.prefix.clone(),
             shared: shared.clone(),
         }
         .run(batches_rx),
     );
-    tokio::spawn(status_loop(shared.clone(), reporter.clone()));
+    let replay = cli.prefix != ex11_common::lake::RAW_PREFIX;
+    if !replay {
+        tokio::spawn(status_loop(shared.clone(), reporter.clone()));
+    }
 
     let shutdown = Arc::new(AtomicBool::new(false));
     {
@@ -162,7 +179,7 @@ async fn run(cli: Cli) -> Result<()> {
     };
     let result = consumer.await.context("the consumer thread")?;
     uploader.abort();
-    if let Err(e) = report(&shared, &reporter, Phase::Stopped, Rates::default()).await {
+    if !replay && let Err(e) = report(&shared, &reporter, Phase::Stopped, Rates::default()).await {
         warn!(error = %e, "final status");
     }
     result

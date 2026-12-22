@@ -11,8 +11,8 @@
 //! producer (acks=all, idempotent), except the transactional checkpoint.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -22,11 +22,11 @@ use ex11_common::control::{KeyMode, Partitioner};
 use ex11_common::events::{Instrument, LabEvent};
 use ex11_common::kafka::{KafkaEnv, ProducerSettings};
 use ex11_common::topics;
-use rdkafka::ClientContext;
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{DeliveryFuture, FutureProducer, FutureRecord, Producer};
 use rdkafka::util::Timeout;
+use rdkafka::{ClientContext, Statistics};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
@@ -218,16 +218,78 @@ pub fn event_record(e: &LabEvent) -> OutRecord {
 
 // ---------------------------------------------------------------- Kafka -----
 
-#[derive(Clone)]
-pub struct Ctx;
-impl ClientContext for Ctx {}
+/// The producers' context; a bounded run's collects librdkafka's statistics.
+#[derive(Clone, Default)]
+pub struct Ctx {
+    pub run: Option<Arc<Mutex<RunStats>>>,
+}
+impl ClientContext for Ctx {
+    fn stats(&self, s: Statistics) {
+        if let Some(r) = &self.run {
+            r.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .add(&s);
+        }
+    }
+}
+
+/// `statistics.interval.ms` windows of a run's producer, merged over its brokers.
+#[derive(Debug, Clone, Default)]
+pub struct RunStats {
+    pub throttle_ms_max: u64,
+    pub queue_ms_max: f64,
+    pub sent_bytes: u64,
+    /// (records, batches)
+    batches: (f64, f64),
+    queue: (f64, f64),
+    rtt: (f64, f64),
+}
+
+impl RunStats {
+    fn add(&mut self, s: &Statistics) {
+        self.sent_bytes = s.tx_bytes.max(0) as u64;
+        for w in s.topics.values().map(|t| &t.batchcnt) {
+            self.batches.0 += w.avg as f64 * w.cnt as f64;
+            self.batches.1 += w.cnt as f64;
+        }
+        for b in s.brokers.values() {
+            if let Some(w) = &b.throttle {
+                self.throttle_ms_max = self.throttle_ms_max.max(w.max.max(0) as u64);
+            }
+            for (w, sum) in [(&b.int_latency, &mut self.queue), (&b.rtt, &mut self.rtt)] {
+                if let Some(w) = w
+                    && w.cnt > 0
+                {
+                    // Windows are in microseconds.
+                    sum.0 += w.avg as f64 / 1000.0 * w.cnt as f64;
+                    sum.1 += w.cnt as f64;
+                }
+            }
+            if let Some(w) = &b.int_latency {
+                self.queue_ms_max = self.queue_ms_max.max(w.max as f64 / 1000.0);
+            }
+        }
+    }
+
+    pub fn records_per_batch(&self) -> f64 {
+        self.batches.0 / self.batches.1.max(1.0)
+    }
+
+    pub fn queue_ms_avg(&self) -> f64 {
+        self.queue.0 / self.queue.1.max(1.0)
+    }
+
+    pub fn rtt_ms_avg(&self) -> f64 {
+        self.rtt.0 / self.rtt.1.max(1.0)
+    }
+}
 
 pub type Producer_ = FutureProducer<Ctx>;
 
 fn producer(env: &KafkaEnv, s: &ProducerSettings) -> Result<Producer_> {
     let p: Producer_ = env
         .producer(s)?
-        .create_with_context(Ctx)
+        .create_with_context(Ctx::default())
         .context("creating a Kafka producer")?;
     if s.transactional_id.is_some() {
         tokio::task::block_in_place(|| {
@@ -251,32 +313,40 @@ pub fn control_producer(env: &KafkaEnv) -> Result<Producer_> {
     )
 }
 
+/// Hand a record to librdkafka; `None` when its queue is full.
+pub fn try_enqueue(
+    p: &Producer_,
+    r: &OutRecord,
+) -> std::result::Result<Option<DeliveryFuture>, KafkaError> {
+    let mut rec: FutureRecord<'_, Vec<u8>, Vec<u8>> = FutureRecord::to(&r.topic)
+        .timestamp(r.timestamp_ms)
+        .headers(r.owned_headers());
+    if let Some(k) = &r.key {
+        rec = rec.key(k);
+    }
+    if let Some(v) = &r.payload {
+        rec = rec.payload(v);
+    }
+    if let Some(part) = r.partition {
+        rec = rec.partition(part);
+    }
+    match p.send_result(rec) {
+        Ok(f) => Ok(Some(f)),
+        Err((KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull), _)) => Ok(None),
+        Err((e, _)) => Err(e),
+    }
+}
+
 /// Hand a record to librdkafka, waiting while its queue is full (backpressure).
 pub async fn enqueue(
     p: &Producer_,
     r: &OutRecord,
 ) -> std::result::Result<DeliveryFuture, KafkaError> {
-    let headers = r.owned_headers();
     loop {
-        let mut rec: FutureRecord<'_, Vec<u8>, Vec<u8>> = FutureRecord::to(&r.topic)
-            .timestamp(r.timestamp_ms)
-            .headers(headers.clone());
-        if let Some(k) = &r.key {
-            rec = rec.key(k);
+        if let Some(f) = try_enqueue(p, r)? {
+            return Ok(f);
         }
-        if let Some(v) = &r.payload {
-            rec = rec.payload(v);
-        }
-        if let Some(part) = r.partition {
-            rec = rec.partition(part);
-        }
-        match p.send_result(rec) {
-            Ok(f) => return Ok(f),
-            Err((KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull), _)) => {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            Err((e, _)) => return Err(e),
-        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 

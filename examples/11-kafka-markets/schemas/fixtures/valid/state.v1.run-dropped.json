@@ -1,0 +1,26 @@
+{
+  "component": "market-sim",
+  "instance": "market-sim-0",
+  "updated_at": "2026-12-20T18:06:00.000000Z",
+  "kind": "run",
+  "run_id": "g6-20261220",
+  "target": "ex11.scratch.g6",
+  "count": 100000,
+  "published": 100000,
+  "delivered": 100000,
+  "phase": "done",
+  "started_at": "2026-12-20T18:05:01.000000Z",
+  "finished_at": "2026-12-20T18:05:09.500000Z",
+  "dropped": 1200,
+  "producer": {
+    "seconds": 12.4,
+    "queue_full": 1200,
+    "blocked_ms": 0,
+    "throttle_ms_max": 850,
+    "queue_ms_avg": 412.5,
+    "queue_ms_max": 2210.0,
+    "rtt_ms_avg": 6.25,
+    "sent_bytes": 5242880,
+    "records_per_batch": 118.4
+  }
+}

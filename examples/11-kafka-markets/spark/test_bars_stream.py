@@ -212,6 +212,8 @@ assert c["compared_until"] == "2026-01-05T10:03:00.000000Z", c
 assert c["compared_trades"] == c["trades_in_bars"] == 4, c
 spread_q.stop()
 
+assert bs.timestamp_ms("2026-12-22T09:15:00.250000Z") == 1797930900250
+
 print("ok: bars, dedup, watermark drops, Kafka records, checkpoint restart, table check, spreads")
 spark.stop()
 shutil.rmtree(ROOT, ignore_errors=True)
