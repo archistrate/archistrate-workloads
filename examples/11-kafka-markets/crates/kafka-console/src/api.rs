@@ -49,6 +49,8 @@ pub struct AppState {
     pub lab: Arc<crate::lab::Lab>,
     /// The S3 lake and market-auditor (K.4a).
     pub lake: crate::lake::Lake,
+    /// The Spark bars stream and the Iceberg view (K.5a).
+    pub spark: crate::spark::Spark,
 }
 
 pub type Shared = Arc<AppState>;

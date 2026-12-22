@@ -64,6 +64,10 @@ spec:
             - {name: AWS_ENDPOINT_URL_S3, value: "https://rustfs-svc.rustfs.svc.cluster.local:9000"}
             - {name: EX11_S3_BUCKET, value: ex-11-kafka-markets}
             - {name: CONSOLE_AUDITOR_URL, value: "http://market-auditor:8080"}
+            # K.5a: the Spark bars stream the Lab starts (platform image, jobs ConfigMap
+            # ex11-spark-jobs) and the read-only Iceberg view in Polaris.
+            - {name: CONSOLE_SPARK_IMAGE, value: "ghcr.io/archistrate/images/spark:4.0.4-1"}
+            - {name: CONSOLE_POLARIS_URL, value: "http://polaris.polaris.svc.cluster.local:8181"}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:

@@ -13,6 +13,7 @@ import { num } from "./format.ts";
 import { useApi } from "./hooks.ts";
 import { href } from "./router.ts";
 import { Brokers, LabConsumers, Runs, TimelinePanel } from "./labpanels.tsx";
+import { SparkPanel, sparkBadge } from "./spark.tsx";
 
 export interface JsonSchema {
   type?: string;
@@ -284,7 +285,23 @@ function StatusStrip({ components }: { components: LabComponent[] }) {
       </thead>
       <tbody>
         {components.flatMap((c) =>
-          c.instances.length === 0
+          c.role === "spark"
+            ? [
+                <tr key={c.name}>
+                  <td className="mono">{c.name}</td>
+                  <td className="mono">{c.spark?.driver?.name ?? "–"}</td>
+                  <td>{sparkBadge(c.spark)}</td>
+                  <td>{num(c.spark?.progress?.queries?.bars_1m?.last?.input_rows_per_s, 1)}</td>
+                  <td title="Spark keeps its offsets in the checkpoint: no group lag">–</td>
+                  <td>{c.generation ?? "– (Git defaults)"}</td>
+                  <td>{c.spark?.generation ?? "–"}</td>
+                  <td>
+                    {!c.spark?.running ? "–" : c.spark.in_sync ? <Badge kind="ok">in sync</Badge> : <Badge kind="warn">pending: next start</Badge>}
+                  </td>
+                  <td>–</td>
+                </tr>,
+              ]
+            : c.instances.length === 0
             ? [
                 <tr key={c.name}>
                   <td className="mono">{c.name}</td>
@@ -354,7 +371,12 @@ function ComponentPanel({
       setDraft({});
       onDone();
       const p = r.pending_until_next_day;
-      const later = p.length > 0 ? ` ${p.join(" and ")} ${p.length > 1 ? "apply" : "applies"} at the next simulated day.` : "";
+      const later =
+        c.role === "spark"
+          ? " It applies at the next start (Restart now)."
+          : p.length > 0
+            ? ` ${p.join(" and ")} ${p.length > 1 ? "apply" : "applies"} at the next simulated day.`
+            : "";
       return `${label}: generation ${r.generation} written to ex11.lab.control.v1 (offset ${r.offset}).${later}`;
     });
   const path = `/lab/${encodeURIComponent(c.name)}`;
@@ -364,8 +386,9 @@ function ComponentPanel({
     <section>
       <h2>
         {c.title}{" "}
-        {inst && phaseBadge(inst.phase)}{" "}
-        {admin && !perInstance && (
+        {inst && phaseBadge(inst.phase)}
+        {c.role === "spark" && sparkBadge(c.spark)}{" "}
+        {admin && !perInstance && c.role !== "spark" && (
           <GuardedButton
             label={c.role === "consumer" ? (running ? "Pause" : "Resume") : running ? "Stop production" : "Start production"}
             component={c.name}
@@ -378,10 +401,13 @@ function ComponentPanel({
       {extra}
       {perInstance && <h3>Shared settings (key {c.name}; each instance's overrides win)</h3>}
       <p className="muted small">
+        {c.role === "spark" ? "The console creates the SparkApplication from this spec at Start. " : ""}
         Spec: {c.control === null ? "no record (Git defaults)" : c.control.reset ? `reset to the Git defaults (tombstone, generation ${c.control.generation})` : `generation ${c.control.generation} by ${c.control.updated_by ?? "?"} at ${c.control.updated_at ?? "?"}`}
         {c.control && <> · offset {c.control.offset}</>}. Status:{" "}
         {perInstance ? (
           "per instance, above"
+        ) : c.role === "spark" ? (
+          "the SparkApplication's, below (Status = the spec it was started with)"
         ) : inst ? (
           <>
             {inst.instance}, observed generation {inst.observed_generation}, heartbeat {heartbeat(inst)}
@@ -426,8 +452,9 @@ function ComponentPanel({
           {props.map(([k, s]) => {
             const overridden = k in draft ? draft[k] !== null : k in spec;
             const value = k in draft ? (draft[k] === null ? c.defaults[k] : draft[k]) : (spec[k] ?? c.defaults[k]);
-            const applied = perInstance ? undefined : inst?.effective[k];
-            const differs = inst !== undefined && canonical(applied) !== canonical(c.desired?.[k]);
+            const started = c.role === "spark" ? c.spark?.started_spec : undefined;
+            const applied = perInstance ? undefined : started ? started[k] : inst?.effective[k];
+            const differs = (inst !== undefined || started != null) && canonical(applied) !== canonical(c.desired?.[k]);
             const applying = perInstance
               ? c.instances.filter((i) => i.overrides?.reset !== false || !(k in (i.overrides?.spec ?? {}))).length
               : 0;
@@ -700,7 +727,7 @@ export function Lab() {
         each change a new <i>generation</i>); components report what they applied to{" "}
         <span className="mono">ex11.lab.state.v1</span>. Both survive pod restarts: everyone re-reads them from the
         start. Every change is in the <a href={href("topics", AUDIT_TOPIC, "messages")}>audit trail</a> and marked on the
-        timeline. Spark's panels arrive with K.5.
+        timeline. The Spark bars stream (K.5a) starts and stops here; the reconcile panel arrives with K.5b.
       </p>
       <Status state={lab}>
         {(v) => (
@@ -715,7 +742,13 @@ export function Lab() {
                       c={c}
                       root={sv.schema as JsonSchema}
                       onDone={lab.reload}
-                      extra={c.instance_count > 0 ? <LabConsumers c={c} onDone={lab.reload} /> : undefined}
+                      extra={
+                        c.instance_count > 0 ? (
+                          <LabConsumers c={c} onDone={lab.reload} />
+                        ) : c.role === "spark" ? (
+                          <SparkPanel c={c} onDone={lab.reload} />
+                        ) : undefined
+                      }
                     />
                     {c.name === "market-sim" && <Runs runs={v.runs} root={sv.schema as JsonSchema} onDone={lab.reload} />}
                   </Fragment>

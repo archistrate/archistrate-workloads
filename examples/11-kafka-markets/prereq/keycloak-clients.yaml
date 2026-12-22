@@ -3,7 +3,7 @@
 # id is the Kafka principal (`azp`) and the KafkaUser's name. deploy.sh
 # generates each secret and writes it twice: into `keycloak` (this CR's
 # secretRef) and into the example namespace (kafka-client-<component>). Nothing
-# is committed. K.1 identities, lake-sink (K.4a), lab-consumer (K.4b); Spark arrives with K.5.
+# is committed. K.1 identities, lake-sink (K.4a), lab-consumer (K.4b), Spark (K.5a).
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: KeycloakOIDCClient
 metadata:
@@ -138,3 +138,25 @@ spec:
       - "https://kafka-lab.kind.archistrate.dev/oauth2/callback"
     webOrigins:
       - "https://kafka-lab.kind.archistrate.dev"
+---
+# Spark jobs (K.5a): Kafka (OAuth-over-PLAIN) and Polaris. Its service account
+# (preferred_username service-account-ex-11-kafka-markets-spark) is the Polaris
+# principal; _lib/polaris.sh grants it realm role polaris-ex-11-kafka-markets-writer
+# and maps that role into this client's tokens (DESIGN §4.3).
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakOIDCClient
+metadata:
+  name: ex-11-kafka-markets-spark
+  namespace: keycloak
+  labels:
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  keycloakCRName: keycloak
+  realm: platform
+  client:
+    displayName: "ex 11-kafka-markets: Spark jobs (Kafka + Polaris, K.5a)"
+    enabled: true
+    auth:
+      method: client-secret
+      secretRef: {name: ex-11-kafka-markets-spark-oidc-client, key: client-secret}
+    loginFlows: [SERVICE_ACCOUNT]

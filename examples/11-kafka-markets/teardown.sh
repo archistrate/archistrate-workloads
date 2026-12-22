@@ -2,14 +2,16 @@
 # Tear down example 11-kafka-markets and prove nothing is left. Idempotent.
 # Order (DESIGN §10): the BFF's Kafka identity is deleted last but one, because
 # it is needed to clean up and to prove the cleanup.
-#   1. SparkApplications the console created (K.5+)
+#   1. SparkApplications the console created (K.5a), and their pods
 #   2. the Application (cascade): market-sim stops
 #   3. as the BFF: delete consumer groups ex11.* and topics ex11.scratch.*
 #   4. delete the KafkaTopics, then list until ex11.* is empty
-#   5. the RustFS bucket and policies
+#   5. the Polaris objects (tables, namespace, roles, principals, realm roles) and
+#      the tables' files, then the RustFS bucket and policies
 #   6. KafkaUsers, Keycloak clients, the console's throwaway users, secrets,
 #      Argo CD's Role and the console's Role in `kafka`
-#   7. leftover check (labelled objects + Keycloak clients and users, RustFS, Kafka topics)
+#   7. leftover check (labelled objects + Keycloak clients and users, RustFS,
+#      Kafka topics, Polaris)
 # Known residue: transactional ids expire after transactional.id.expiration.ms (7 days).
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -23,6 +25,10 @@ if kubectl get crd sparkapplications.spark.apache.org >/dev/null 2>&1; then
   ex_log "Deleting SparkApplications ($EX_SELECTOR)"
   kubectl -n "$EX_NAMESPACE" delete sparkapplications.spark.apache.org -l "$EX_SELECTOR" \
     --ignore-not-found --wait=true --timeout="${EX_TIMEOUT}s" >/dev/null
+  # The operator deletes the driver; the driver's owner reference takes the executors.
+  kubectl -n "$EX_NAMESPACE" wait --for=delete pod -l ex11.lab/spark=true --timeout="${EX_TIMEOUT}s" >/dev/null 2>&1 \
+    || ex_warn "Spark pods are still terminating (the leftover check lists them)."
+  ex_ok "no SparkApplication left"
 fi
 
 ex_app_delete
@@ -52,6 +58,9 @@ else
   kubectl delete -f "$KAFKA_TOPICS_FILE" --ignore-not-found --wait=true --timeout="${EX_TIMEOUT}s" >/dev/null
 fi
 
+ex_log "Deleting the Polaris objects of lakehouse.$ICEBERG_NAMESPACE and the tables' files"
+ex_polaris_delete "$ICEBERG_NAMESPACE" "${POLARIS_GRANTS[@]}"
+
 ex_log "Deleting the RustFS bucket $BUCKET and its policies"
 ex_rustfs_delete "$BUCKET" "${RUSTFS_SAS[@]}"
 
@@ -65,8 +74,9 @@ done
 ex_ok "client secrets deleted"
 
 # Out-of-cluster state: Keycloak clients (the operator deletes them with the CR),
-# the RustFS bucket and policies, Kafka topics and groups seen in step 4, and any
-# pod in the namespace (the platform owns the namespace and its spark SA).
+# the RustFS bucket and policies, Kafka topics and groups seen in step 4, the
+# Polaris objects, realm roles and table files, and any pod in the namespace (the
+# platform owns the namespace and its spark SA).
 ex_extra_leftovers() {
   local client role
   for client in "${COMPONENTS[@]/#/$EX_APP-}" "$CONSOLE_CLIENT"; do
@@ -78,6 +88,7 @@ ex_extra_leftovers() {
   done
   ex_kc_example_roles
   ex_rustfs_leftovers "$BUCKET" "${RUSTFS_SAS[@]}"
+  ex_polaris_leftovers "$ICEBERG_NAMESPACE" "${POLARIS_GRANTS[@]}"
   [[ -z "$KAFKA_LEFTOVERS" ]] || printf '%s\n' "$KAFKA_LEFTOVERS"
   kubectl -n "$EX_NAMESPACE" get pods -o name | sed 's/^/kubernetes /'
 }

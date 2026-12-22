@@ -30,6 +30,7 @@ mod kube;
 mod lab;
 mod lake;
 mod prom;
+mod spark;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -104,6 +105,37 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|| "http://market-auditor:8080".into()),
         http: http.clone(),
     };
+    let spark = spark::Spark {
+        namespace: var("CONSOLE_NAMESPACE")
+            .or_else(kube::Kube::namespace)
+            .unwrap_or_else(|| "ex-11-kafka-markets".into()),
+        app: var("CONSOLE_SPARK_APP").unwrap_or_else(|| "ex11-bars-stream".into()),
+        image: var("CONSOLE_SPARK_IMAGE")
+            .unwrap_or_else(|| "ghcr.io/archistrate/images/spark:4.0.4-1".into()),
+        jobs_configmap: var("CONSOLE_SPARK_JOBS").unwrap_or_else(|| "ex11-spark-jobs".into()),
+        checkpoints: var("CONSOLE_SPARK_CHECKPOINTS")
+            .unwrap_or_else(|| format!("s3a://{}/checkpoints", lake.bucket)),
+        kafka_bootstrap: var("CONSOLE_SPARK_KAFKA_BOOTSTRAP")
+            .unwrap_or_else(|| "kafka-kafka-bootstrap.kafka.svc.cluster.local:9096".into()),
+        progress_port: 8090,
+        http: reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .build()?,
+        polaris: spark::Polaris::new(
+            var("CONSOLE_POLARIS_URL")
+                .unwrap_or_else(|| "http://polaris.polaris.svc.cluster.local:8181".into()),
+            var("CONSOLE_POLARIS_CATALOG").unwrap_or_else(|| "lakehouse".into()),
+            var("CONSOLE_POLARIS_NAMESPACE").unwrap_or_else(|| "ex11_markets".into()),
+            required("EX11_OIDC_TOKEN_ENDPOINT")?,
+            required("EX11_OIDC_CLIENT_ID")?,
+            required("EX11_OIDC_CLIENT_SECRET")?,
+            var("CONSOLE_SPARK_TOKEN_ENDPOINT").unwrap_or_else(|| {
+                "http://keycloak-service.keycloak.svc.cluster.local:8080/realms/platform/protocol/openid-connect/token".into()
+            }),
+            http.clone(),
+        ),
+    };
     let shutting_down = Arc::new(AtomicBool::new(false));
     let state = Arc::new(api::AppState {
         verifier: auth::TokenVerifier::new(
@@ -123,6 +155,7 @@ async fn main() -> Result<()> {
         scratch_budget: scratch_budget_mib << 20,
         lab: Arc::new(lab::Lab::new()?),
         lake,
+        spark,
     });
     lab::spawn_reader(state.lab.clone(), kafka_env.clone());
     tracing::info!(
@@ -185,6 +218,10 @@ async fn main() -> Result<()> {
         .route("/lab/evidence", get(lab::evidence))
         .route("/lab/brokers", get(lab::brokers))
         .route("/lab/markers", post(lab::marker))
+        .route("/lab/spark-bars/start", post(spark::start))
+        .route("/lab/spark-bars/stop", post(spark::stop))
+        .route("/lab/spark-bars/restart", post(spark::restart))
+        .route("/lab/spark-bars/table", get(spark::table))
         .route("/lab/{component}", patch(lab::update).delete(lab::reset))
         .route("/lab/{component}/presets/{preset}", post(lab::preset))
         .route(
@@ -194,6 +231,7 @@ async fn main() -> Result<()> {
         .route("/lake", get(lake::list))
         .route("/lake/coverage", get(lake::coverage))
         .route("/lake/object", get(lake::object))
+        .route("/lake/iceberg", get(spark::iceberg))
         .route("/auditor/report", get(lake::auditor_report))
         .fallback(|| async {
             (

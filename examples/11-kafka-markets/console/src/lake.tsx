@@ -3,7 +3,9 @@
 // the offset ranges the objects hold next to the sink's committed offsets: a
 // correct lake has no gaps, no overlapping batches and nothing committed that
 // it doesn't hold. Objects open as a Parquet preview (schema, metadata, rows).
-import type { LakeCoverage, LakeListing, OffsetRange, ParquetPreview } from "./api.ts";
+// K.5a adds the Spark bars stream's Iceberg tables, read from Polaris as the
+// console's own principal (a reader on lakehouse.ex11_markets only).
+import type { IcebergView, LakeCoverage, LakeListing, OffsetRange, ParquetPreview } from "./api.ts";
 import { Badge, Status } from "./components.tsx";
 import { bytes, num } from "./format.ts";
 import { useApi } from "./hooks.ts";
@@ -247,6 +249,73 @@ function ObjectView({ objectKey }: { objectKey: string }) {
   );
 }
 
+// Iceberg snapshot summaries hold counts as strings.
+function count(v: string | undefined): string {
+  return v === undefined ? "–" : num(Number(v));
+}
+
+function Iceberg() {
+  const v = useApi<IcebergView>("/lake/iceberg", 15000);
+  return (
+    <section>
+      <h2>Iceberg (Polaris)</h2>
+      <Status state={v}>
+        {(d) => (
+          <>
+            <p className="muted small">
+              Catalog <span className="mono">{d.catalog}</span>, namespace <span className="mono">{d.namespace}</span>, read
+              as <span className="mono">{d.principal ?? "the console"}</span> (metadata only). The Spark bars stream
+              writes here; start it in the <a href="#/lab">Lab</a>.
+            </p>
+            {!d.exists && <p className="muted">The namespace doesn't exist (deploy.sh creates it).</p>}
+            {d.exists && d.tables.length === 0 && <p className="muted">No tables yet: the bars stream creates bars_1m at its first start.</p>}
+            {d.tables.map((t) => (
+              <div key={t.name}>
+                <h3 className="mono">
+                  {d.namespace}.{t.name}
+                </h3>
+                <p className="small">
+                  <span className="mono">{t.location}</span> · format v{t.format_version} · partitioned by{" "}
+                  {(t.partitioning ?? []).map((p) => `${p.transform}(${p.name})`).join(", ") || "nothing"} ·{" "}
+                  {t.snapshot_count} snapshots · columns {(t.schema ?? []).map((f) => f.name).join(", ")}
+                </p>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Snapshot</th>
+                      <th>Committed</th>
+                      <th>Operation</th>
+                      <th>Added rows</th>
+                      <th>Total rows</th>
+                      <th title="Iceberg's streaming writer records the query and epoch: a replayed epoch is skipped (exactly-once)">Query / epoch</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {t.snapshots.map((sn) => (
+                      <tr key={sn.snapshot_id}>
+                        <td className="mono small">{sn.snapshot_id}</td>
+                        <td className="mono small">{new Date(sn.timestamp_ms).toISOString()}</td>
+                        <td>{sn.summary.operation ?? "–"}</td>
+                        <td>{count(sn.summary["added-records"])}</td>
+                        <td>{count(sn.summary["total-records"])}</td>
+                        <td className="mono small">
+                          {sn.summary["spark.sql.streaming.queryId"]
+                            ? `${sn.summary["spark.sql.streaming.queryId"].slice(0, 8)}… / ${sn.summary["spark.sql.streaming.epochId"] ?? "?"}`
+                            : "–"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </>
+        )}
+      </Status>
+    </section>
+  );
+}
+
 export function Lake({ query }: { query: URLSearchParams }) {
   const key = query.get("key");
   if (key) return <ObjectView objectKey={key} />;
@@ -262,6 +331,7 @@ export function Lake({ query }: { query: URLSearchParams }) {
       </p>
       <Coverage topic={topic} />
       <Browser prefix={query.get("prefix") ?? `raw/${topic}/`} token={query.get("token")} />
+      <Iceberg />
     </>
   );
 }

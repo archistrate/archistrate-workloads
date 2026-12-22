@@ -1,0 +1,12 @@
+# The PySpark jobs (DESIGN §7.3) as ConfigMap ex11-spark-jobs, mounted at
+# /opt/ex11/jobs by the SparkApplications the console creates (no image: a job
+# change is a Git change that Argo CD syncs; the next start runs it). Included by
+# ../manifests/kustomization.yaml. A fixed name, because the console refers to it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: ex11-spark-jobs
+    files:
+      - bars_stream.py

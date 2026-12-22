@@ -315,6 +315,105 @@ impl AuditorKnobs {
     }
 }
 
+/// Where a Spark query without a checkpoint starts reading Kafka.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartingOffsets {
+    #[default]
+    Earliest,
+    Latest,
+}
+
+impl StartingOffsets {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Earliest => "earliest",
+            Self::Latest => "latest",
+        }
+    }
+}
+
+/// The Spark bars stream's spec (K.5a, DESIGN §5.1, §7.3). The console creates the
+/// `SparkApplication` from it, so every field applies at the next start.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SparkBarsSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_offsets_per_trigger: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_offsets: Option<StartingOffsets>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SparkBarsKnobs {
+    pub max_offsets_per_trigger: u32,
+    pub trigger_s: u32,
+    /// Simulated seconds.
+    pub watermark_s: u32,
+    pub starting_offsets: StartingOffsets,
+    /// The checkpoint directory name under `checkpoints/<query>/`.
+    pub checkpoint: String,
+}
+
+impl Default for SparkBarsKnobs {
+    fn default() -> Self {
+        Self {
+            max_offsets_per_trigger: 20_000,
+            trigger_s: 10,
+            watermark_s: 120,
+            starting_offsets: StartingOffsets::Earliest,
+            checkpoint: "main".into(),
+        }
+    }
+}
+
+/// `^[a-z0-9][a-z0-9-]{0,31}$`: a path segment that can't leave `checkpoints/<query>/`.
+pub fn checkpoint_name_ok(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=32).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+impl SparkBarsKnobs {
+    /// The spec applied to these settings; the ranges are `control.v1.json`'s.
+    pub fn apply(&self, s: &SparkBarsSpec) -> Result<Self, String> {
+        let checkpoint = s
+            .checkpoint
+            .clone()
+            .unwrap_or_else(|| self.checkpoint.clone());
+        if !checkpoint_name_ok(&checkpoint) {
+            return Err(format!(
+                "checkpoint must match ^[a-z0-9][a-z0-9-]{{0,31}}$ (got {checkpoint:?})"
+            ));
+        }
+        Ok(Self {
+            max_offsets_per_trigger: in_range(
+                "max_offsets_per_trigger",
+                s.max_offsets_per_trigger
+                    .unwrap_or(self.max_offsets_per_trigger),
+                100,
+                1_000_000,
+            )?,
+            trigger_s: in_range("trigger_s", s.trigger_s.unwrap_or(self.trigger_s), 1, 300)?,
+            watermark_s: in_range(
+                "watermark_s",
+                s.watermark_s.unwrap_or(self.watermark_s),
+                0,
+                3600,
+            )?,
+            starting_offsets: s.starting_offsets.unwrap_or(self.starting_offsets),
+            checkpoint,
+        })
+    }
+}
+
 /// What the Lab asks of one lab consumer (DESIGN §7.5). Pause is not stop.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

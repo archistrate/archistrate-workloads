@@ -41,6 +41,16 @@
 # duplicates within one auto-commit interval), both without a gap; the viewer
 # reads the group's timeline (with the Lab's actions marked), its evidence and the
 # brokers panel; every lab-consumer and run change is audited.
+# K.5a (the Spark bars stream): Polaris has the example's Iceberg namespace, roles
+# and principals; the admin starts the stream from the Lab (a viewer can't); bars
+# land in Iceberg (no duplicate (security, minute)) and on ex11.markets.bars.1m.v1
+# (valid bar-1m.v1); the Lake page shows the table's snapshots with the streaming
+# query id. A killed driver comes back and resumes from its S3 checkpoint with no
+# duplicate rows (S3); a restart with its checkpoint adds none either; without it,
+# `latest` leaves minutes without a bar and `earliest` duplicates bars (R2), in
+# micro-batches bounded by maxOffsetsPerTrigger (B5). Stop needs the typed
+# confirmation; every Spark action is audited. teardown.sh removes the tables,
+# the namespace and the principals.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -80,7 +90,8 @@ runtime_tracked() {
     && tracked gateway.networking.k8s.io HTTPRoute httproutes kafka-lab \
     && tracked "" ServiceAccount serviceaccounts market-sim \
     && tracked external-secrets.io ExternalSecret externalsecrets kafka-cluster-ca \
-    && tracked networking.k8s.io NetworkPolicy networkpolicies default-deny-ingress
+    && tracked networking.k8s.io NetworkPolicy networkpolicies default-deny-ingress \
+    && tracked "" ConfigMap configmaps ex11-spark-jobs
 }
 console_ready() {
   local d
@@ -121,14 +132,14 @@ T=ex11.markets.trades.v1
 Q=ex11.markets.quotes.v1
 ex_log "Positive checks"
 check "Application $EX_APP is Synced/Healthy in project $EX_ARGOCD_PROJECT" app_synced
-check "StatefulSets, Deployments, HTTPRoute, ServiceAccount, ExternalSecret, NetworkPolicy and PodMonitor are tracked by $EX_APP" runtime_tracked
+check "StatefulSets, Deployments, HTTPRoute, ServiceAccount, ExternalSecret, NetworkPolicy, PodMonitor and the Spark jobs ConfigMap are tracked by $EX_APP" runtime_tracked
 check "market-sim-0 is ready" market_sim_ready
 check "lake-sink-0 and market-auditor-0 are ready" consumers_ready
 check "the 8 lab consumers (lab-consumer-0 … -7) are ready" lab_consumers_ready
 check "kafka-console and its oauth2-proxy are ready" console_ready
 check "the Strimzi cluster CA was copied into $EX_NAMESPACE by ESO" ca_copied
 check "10 KafkaTopics are Ready" crs_ready kafkatopics 10
-check "6 KafkaUsers are Ready" crs_ready kafkausers 6
+check "7 KafkaUsers are Ready" crs_ready kafkausers 7
 check "RustFS bucket $BUCKET and the ${#RUSTFS_SAS[@]} ServiceAccount policies exist" rustfs_present
 check "the schema fixtures pass and fail as labelled" quiet_lab lab schemas
 check "offsets advance on every partition of $T and $Q (as $(client_id lab))" \
@@ -978,6 +989,152 @@ check "admin: lab-consumer-0 and -1 reset to the shared spec" g6_reset
 check "viewer: the brokers panel: 3 brokers, every ex11 partition led and fully replicated" brokers_view
 check "viewer: the 8 lab consumers are stopped again" labc_idle
 check "every lab-consumer and run change is in $AUDIT (ok, denied, error)" labc_audited
+
+ex_log "Console (K.5a): the Spark bars stream (Iceberg, Kafka, checkpoints)"
+SPARK_OFF0="$(audit_end)"
+SP=/lab/spark-bars
+B=ex11.markets.bars.1m.v1
+spk() { api viewer /lab '.components[] | select(.name == "spark-bars")'; }
+spark_until() { # <seconds> <jq predicate on spk>: poll the bars stream's Lab view
+  local deadline=$((SECONDS + $1)) m="" line
+  line='{generation, sp: .spark | {state, generation, in_sync, attempt, driver: .driver.name,
+    q: [.progress.queries[]? | {name, batches, input_rows, max_batch_rows, rows_dropped_by_watermark}]}}'
+  while (( SECONDS < deadline )); do
+    m="$(spk 2>/dev/null)" && jq -e "$2" <<<"$m" >/dev/null && {
+      printf '    %s\n' "$(jq -c "$line" <<<"$m" | head -c 700)" >&2
+      return 0
+    }
+    sleep 5
+  done
+  printf '    not reached in %ss: %s\n' "$1" "$(jq -c "$line" <<<"$m" 2>/dev/null | head -c 700)" >&2
+  return 1
+}
+spark_table() { api viewer /lab/spark-bars/table; }
+table_line() { jq -c '{rows, keys, duplicates, latest_window_end, missing: [.dates[] | "\(.sim_date):\(.missing_minutes)"], snapshot_count}' <<<"$1"; }
+table_until() { # <seconds> <jq predicate on the driver's table check>
+  local deadline=$((SECONDS + $1)) t=""
+  while (( SECONDS < deadline )); do
+    t="$(spark_table 2>/dev/null)" && jq -e "$2" <<<"$t" >/dev/null && { printf '    %s\n' "$(table_line "$t")" >&2; return 0; }
+    sleep 10
+  done
+  printf '    not reached in %ss: %s\n' "$1" "$(table_line "$t" 2>/dev/null)" >&2
+  return 1
+}
+missing_now() { spark_table | jq '[.dates[].missing_minutes] | add // 0'; }
+SPARK_UP='.spark.state == "RunningHealthy" and .spark.in_sync and (.spark.progress.queries.bars_1m.batches // 0) >= 2
+  and (.spark.progress.queries.bars_kafka.batches // 0) >= 1'
+polaris_present() { # namespace, 2 principals, 2 catalog roles, 2 principal roles; 2 realm roles
+  local out
+  out="$(ex_polaris_leftovers "$ICEBERG_NAMESPACE" "${POLARIS_GRANTS[@]}")"
+  printf '    %s\n' "${out//$'\n'/$'\n'    }" >&2
+  [[ "$(grep -c '^polaris ' <<<"$out")" == 7 && "$(grep -c '^keycloak realm role ' <<<"$out")" == 2 ]]
+}
+spark_refusals() { # a viewer can't start it; nothing to stop; a new checkpoint needs the confirmation
+  sends viewer 403 POST "$SP/start" '{}' '.error | contains("kafka-admin")' \
+    && sends admin 400 POST "$SP/stop" '{}' '.error | contains("confirm")' \
+    && sends admin 404 POST "$SP/stop" '{"confirm":"spark-bars"}' \
+    && sends admin 400 PATCH "$SP" '{"spec":{"checkpoint":"verify"}}' '.error | contains("checkpoint")' \
+    && sends admin 400 PATCH "$SP" '{"spec":{"checkpoint":"../x"}}' '.error | contains("control.v1")'
+}
+spark_starts() { # from the Git defaults: checkpoint main, earliest, 20,000 per trigger
+  sends admin 200 POST "$SP/start" '{}' '.args | index("--checkpoint") != null' \
+    && sends admin 409 POST "$SP/start" '{}' \
+    && spark_until 600 "$SPARK_UP"
+}
+bars_in_iceberg() { table_until 420 '.rows > 0 and .duplicates == 0'; }
+bars_on_kafka() {
+  local deadline=$((SECONDS + 300)) n=0
+  while (( SECONDS < deadline )); do
+    n="$(api viewer "/topics/$B" '[.partitions[].log_end_offset] | add' 2>/dev/null || echo 0)"
+    (( n > 0 )) && break
+    sleep 10
+  done
+  printf '    %s: %s records\n' "$B" "$n" >&2
+  (( n > 0 )) && quiet_lab lab validate --topic "$B" --schema bar-1m.v1
+}
+iceberg_view() { # Polaris, as the BFF's reader principal: the table with identity(sim_date) and streaming snapshots
+  local v
+  v="$(api viewer /lake/iceberg)" || return 1
+  printf '    %s\n' "$(jq -c '{exists, principal, tables: [.tables[] | {name, snapshot_count, partitioning}]}' <<<"$v" | head -c 600)" >&2
+  jq -e '.exists and any(.tables[]; .name == "bars_1m" and .snapshot_count > 0
+    and any(.partitioning[]; .transform == "identity" and .name == "sim_date")
+    and any(.snapshots[]; .summary["spark.sql.streaming.queryId"] != null))' <<<"$v" >/dev/null
+}
+spark_driver_killed() { # a forced delete of the driver pod: the operator restarts the application from its checkpoints
+  local m driver attempt rows
+  m="$(spk)" || return 1
+  driver="$(jq -r .spark.driver.name <<<"$m")" attempt="$(jq -r '.spark.attempt.id // 0' <<<"$m")"
+  rows="$(spark_table | jq .rows)" || return 1
+  printf '    killing %s (attempt %s, %s rows)\n' "$driver" "$attempt" "$rows" >&2
+  kubectl -n "$EX_NAMESPACE" delete pod "$driver" --grace-period=0 --force >/dev/null 2>&1 || return 1
+  spark_until 600 "$SPARK_UP and .spark.driver.name != \"$driver\"" \
+    && table_until 300 ".rows > $rows and .duplicates == 0"
+}
+spark_restarts_with_checkpoint() { # Restart now: the same checkpoint, no duplicate rows
+  local rows
+  rows="$(spark_table | jq .rows)" || return 1
+  sends admin 400 POST "$SP/restart" '{}' '.error | contains("confirm")' \
+    && sends admin 200 POST "$SP/restart" '{"confirm":"spark-bars"}' '.knobs.checkpoint == "main"' \
+    && spark_until 600 "$SPARK_UP" \
+    && table_until 300 ".rows > $rows and .duplicates == 0"
+}
+spark_latest_leaves_a_gap() { # a new checkpoint from latest after 60 s down: minutes without a bar, no duplicates
+  local before
+  before="$(missing_now)" || return 1
+  sends admin 200 PATCH "$SP" '{"spec":{"checkpoint":"r2-latest-'"$RUN"'","starting_offsets":"latest"},"confirm":"spark-bars"}' \
+      '.disruptive == ["checkpoint"]' \
+    && spark_until 30 '(.spark.in_sync | not)' \
+    && sends admin 200 POST "$SP/stop" '{"confirm":"spark-bars"}' '.stopped' \
+    && spark_until 120 '(.spark.running | not)' \
+    && { printf '    down for 60 s (minutes without a bar before: %s)\n' "$before" >&2; sleep 60; } \
+    && sends admin 200 POST "$SP/start" '{}' '.knobs.starting_offsets == "latest"' \
+    && spark_until 600 "$SPARK_UP" \
+    && table_until 420 "([.dates[].missing_minutes] | add) > $before and .duplicates == 0"
+}
+spark_earliest_duplicates_in_bounded_batches() { # a new checkpoint from earliest, at most 500 records per micro-batch
+  sends admin 200 PATCH "$SP" '{"spec":{"checkpoint":"r2-earliest-'"$RUN"'","starting_offsets":"earliest","max_offsets_per_trigger":500,"trigger_s":5},"confirm":"spark-bars"}' \
+    && sends admin 200 POST "$SP/restart" '{"confirm":"spark-bars"}' '.knobs.max_offsets_per_trigger == 500' \
+    && spark_until 600 "$SPARK_UP"' and .spark.progress.queries.bars_1m.batches >= 4
+      and .spark.progress.queries.bars_1m.max_batch_rows <= 500
+      and ([.spark.progress.queries.bars_1m.recent[].input_rows] | max) >= 400' \
+    && table_until 420 '.duplicates > 0'
+}
+spark_stops() { # the spec back to the Git defaults (a new checkpoint again: confirmed), then Stop
+  sends admin 200 DELETE "$SP" '{"confirm":"spark-bars"}' '.reset' \
+    && sends admin 200 POST "$SP/stop" '{"confirm":"spark-bars"}' '.stopped' \
+    && spark_until 180 '(.spark.running | not)' \
+    && kubectl -n "$EX_NAMESPACE" wait --for=delete pod -l ex11.lab/spark=true --timeout=180s >/dev/null 2>&1
+}
+spark_audited() {
+  local a
+  a="$(api viewer "/topics/$AUDIT/messages?partition=0&offset=$SPARK_OFF0&limit=500&filter=lab/spark-bars")" || return 1
+  printf '    %s\n' "$(jq -c '[.records[].value.data | "\(.action):\(.result)"] | group_by(.) | map("\(.[0])×\(length)") | join(" ")' <<<"$a")" >&2
+  jq -e --arg viewer "$(console_user viewer)" '[.records[].value.data] as $r
+    | all(.records[]; .schema == "audit.v1" and .schema_error == null)
+    and any($r[]; .action == "lab-spark-start" and .result == "ok")
+    and any($r[]; .action == "lab-spark-start" and .result == "denied" and .username == $viewer)
+    and any($r[]; .action == "lab-spark-restart" and .result == "ok")
+    and any($r[]; .action == "lab-spark-stop" and .result == "ok")
+    and any($r[]; .action == "lab-spark-stop" and .result == "error")
+    and any($r[]; .action == "lab-update" and .result == "ok" and .after.spec.checkpoint != null)' <<<"$a" >/dev/null
+}
+
+check "Polaris: namespace lakehouse.$ICEBERG_NAMESPACE, its 2 roles and principals, and the 2 polaris-* realm roles exist" polaris_present
+check "viewer: the Lab shows the bars stream stopped, at the Git defaults" spark_until 30 '(.spark.running | not) and .desired.checkpoint == "main"'
+check "the BFF refuses a viewer's start, a stop without the confirmation or of nothing, and a new checkpoint without the confirmation" spark_refusals
+check "market-sim produces (a simulated day, not the night)" market_day
+check "admin: starts the bars stream (a second start is refused, 409); both queries run" spark_starts
+check "bars land in Iceberg lakehouse.$ICEBERG_NAMESPACE.bars_1m, no duplicate (security, minute)" bars_in_iceberg
+check "bars land on $B and match bar-1m.v1" bars_on_kafka
+check "viewer: the Lake page reads bars_1m from Polaris (identity(sim_date), snapshots with the streaming query id)" iceberg_view
+check "a killed driver comes back and resumes from its S3 checkpoint: more rows, no duplicates (S3)" spark_driver_killed
+check "admin: a restart with its checkpoint (typed confirmation) adds rows and no duplicates (R2)" spark_restarts_with_checkpoint
+check "market-sim produces (a simulated day, not the night)" market_day
+check "admin: a new checkpoint from latest after 60 s down leaves minutes without a bar, no duplicates (R2)" spark_latest_leaves_a_gap
+check "admin: a new checkpoint from earliest duplicates bars, in micro-batches of at most 500 records (R2, B5)" \
+  spark_earliest_duplicates_in_bounded_batches
+check "admin: the spec back to the Git defaults, then Stop: no SparkApplication, no Spark pod" spark_stops
+check "every Spark action of this run is in $AUDIT (ok, denied, error)" spark_audited
 
 ex_log "Console negative checks"
 check "nobody ($(console_user nobody), no Kafka role) is refused by oauth2-proxy (403)" signs_in nobody 403

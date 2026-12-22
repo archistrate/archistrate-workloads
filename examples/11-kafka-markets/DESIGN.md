@@ -297,7 +297,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | kafka-console BFF (`kafka-console`) | `ex-11-kafka-markets-console-bff` | OAUTHBEARER | Read, Describe, DescribeConfigs, Delete: prefix `ex11.`. Create, Alter, AlterConfigs, Write: prefix `ex11.scratch.`. Write: `ex11.lab.control.v1`, `ex11.lab.audit.v1` (and the events topic, for Spark lifecycle events) | Group prefix `ex11.`: Read, Describe, Delete. Cluster: Describe, DescribeConfigs |
 | lake-sink (`lake-sink`) | `ex-11-kafka-markets-lake-sink` | OAUTHBEARER | Read, Describe: trades, quotes. Write, Describe: both DLQs. Read: control. Write: state | Group prefix `ex11.lake-sink`: Read (the group and its control reader `ex11.lake-sink.reader`; K.4a) |
 | market-auditor (`market-auditor`) | `ex-11-kafka-markets-auditor` | OAUTHBEARER | Read, Describe: trades, quotes, bars, instruments (the day's start, K.4a), prefix `ex11.scratch.` (to audit a run). Read: control. Write: state | Group prefix `ex11.auditor`: Read |
-| Spark jobs (`spark`, from the Spark chart) | `ex-11-kafka-markets-spark` | OAuth-over-PLAIN | Read, Describe: trades, quotes, instruments, prefix `ex11.scratch.`. Write, Describe: bars, both DLQs | Group prefix `ex11.spark` (the source's `groupIdPrefix`): Read |
+| Spark jobs (`spark`, from the Spark chart) | `ex-11-kafka-markets-spark` | OAuth-over-PLAIN | Read, Describe: trades, quotes, instruments, prefix `ex11.scratch.`. Write, Describe: bars. No DLQ write (K.5a: a poison trade parses to nulls and is dropped; lake-sink's DLQ keeps its bytes) | Group prefix `ex11.spark` (the source's `groupIdPrefix`): Read, Describe |
 | lab-consumer ×8 (`lab-consumer`) | `ex-11-kafka-markets-lab-consumer` | OAUTHBEARER | Read, Describe: prefix `ex11.markets.`, prefix `ex11.scratch.`. Write, Describe: prefix `ex11.scratch.` (consume-transform-produce output). Read: control. Read, Write: state (an instance reads its own status at start for a crash's marker; K.4b) | Group prefix `ex11.lab-consumer`: Read, Describe. TransactionalId prefix `ex11.lab-consumer`: Write, Describe |
 | ex11-lab Jobs (`ex11-lab`) | `ex-11-kafka-markets-lab` | OAUTHBEARER | Read, Describe: prefix `ex11.`. Create, Write, Delete, Alter, AlterConfigs: prefix `ex11.scratch.` | Group prefix `ex11.lab`: Read, Delete. TransactionalId prefix `ex11.lab`: Write, Describe |
 
@@ -348,7 +348,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | BFF: `kafkatopics`, `kafkausers`, `kafkas`, `kafkanodepools` get/list/watch (GitOps-managed topics, the ACLs, the cluster's version and node pools) | Role `ex-11-kafka-markets-console-read` in `kafka` (`prereq/console-rbac.yaml`) | admin-applied cross-namespace read (pre-tenancy compromise) |
 | BFF: PromQL on Prometheus `:9090` (replica sizes, partition rates, the KRaft quorum; K.2b: lag history) | platform `monitoring` NetworkPolicy `prometheus-from-app-namespaces`, the `kafka-console` pod only (platform ADR 0010, monitoring row; P8) | Prometheus has no authorization, so the grant names one pod, not the namespace |
 | S3 `ex-11-kafka-markets`: lake-sink rw `raw/`; spark rw `checkpoints/` and ro `raw/`; kafka-console ro `*` | RustFS policies named `system:serviceaccount:ex-11-kafka-markets:<sa>` | `_lib/rustfs.sh` (K.1, root keys through an `rc` pod, like platforms/rustfs "Operations"). The opt-in and the network allow-list are platform PR P3 |
-| Iceberg namespace `ex11_markets` in catalog `lakehouse`, and nothing else (owner decision, 2026-12-20) | Polaris principal `service-account-ex-11-kafka-markets-spark`; principal role `ex-11-kafka-markets-writer`; catalog role on `lakehouse` with table and namespace privileges on `ex11_markets` only. Keycloak realm role `polaris-ex-11-kafka-markets-writer` (Polaris maps `polaris-*` to principal roles) on the client's service account, added to its tokens by a **client-level** scope mapping (not the shared `microprofile-jwt` scope) | `_lib/polaris.sh` (K.5, management API as root, pre-tenancy compromise). `ex_extra_leftovers` also checks `polaris-ex-11-kafka-markets-*` realm roles, outside `_lib/keycloak.sh`'s `ex-<NN-name>-*` naming. The network path is platform PR P7 |
+| Iceberg namespace `ex11_markets` in catalog `lakehouse`, and nothing else (owner decision, 2026-12-20) | Polaris principal `service-account-ex-11-kafka-markets-spark`; principal role `ex-11-kafka-markets-writer`; catalog role on `lakehouse` with table and namespace privileges on `ex11_markets` only. Keycloak realm role `polaris-ex-11-kafka-markets-writer` (Polaris maps `polaris-*` to principal roles) on the client's service account, added to its tokens by a **client-level** scope mapping and emitted in `groups` by a client-level mapper (not the shared `microprofile-jwt` scope, which Keycloak applies only to holders of its own roles) | `_lib/polaris.sh` (K.5, management API as root, pre-tenancy compromise). `ex_extra_leftovers` also checks `polaris-ex-11-kafka-markets-*` realm roles, outside `_lib/keycloak.sh`'s `ex-<NN-name>-*` naming. The network path is platform PR P7 |
 | BFF: read-only Iceberg snapshot view (Cluster area, K.5a) | Polaris principal `service-account-ex-11-kafka-markets-console-bff` with a reader role on `ex11_markets` only (realm role `polaris-ex-11-kafka-markets-reader`, same mechanism) | `_lib/polaris.sh` (K.5) |
 
 ## 5. Console scope (K.2 observe, K.3 manage and Lab)
@@ -478,6 +478,30 @@ status.
   removes an override), `POST /api/lab/{component}/presets/{name}`, `DELETE /api/lab/{component}` (the tombstone).
   Audit actions `lab-update`, `lab-preset`, `lab-reset` on target `lab/<component>`. The BFF answers 503 to a change
   until it has read the control topic to its end, so a generation is never computed from a partial view.
+
+**The Spark bars stream (K.5a, found in the build).**
+* **Start and stop are actions, not a spec field.** The other components apply `running` themselves; Spark has no
+  process to apply it until the BFF creates one. So `POST /api/lab/spark-bars/start` creates the `SparkApplication`
+  `ex11-bars-stream` from the resolved `spark-bars` spec, `…/stop` deletes it, and `…/restart` ("restart now") deletes
+  it, waits until the API server no longer has it, and creates it again. Stop and restart need the typed
+  confirmation. The application carries the spec's generation in annotation `ex11.lab/generation`; the panel shows
+  "pending: next start" while the spec's generation differs. Audit actions `lab-spark-start`, `lab-spark-stop`,
+  `lab-spark-restart` on `lab/spark-bars`; each is also a `lab-action` on the timeline.
+* **The spec** (`control.v1.json` `spark_bars_spec`): `max_offsets_per_trigger`, `trigger_s`, `watermark_s`
+  (simulated seconds), `starting_offsets` (only used without a checkpoint) and `checkpoint`, the directory name under
+  `checkpoints/<query>/`. R2 needs a restart *without* the checkpoint, and deleting objects in S3 from the console
+  would need a write grant it shouldn't have: a new name gives a fresh checkpoint, and the old one stays until
+  teardown. A new name is disruptive (typed confirmation).
+* **Progress comes from the driver.** Spark's metrics source has the rates and the state size but not
+  `numRowsDroppedByWatermark`, which S1 needs. The job registers a `StreamingQueryListener` and serves, on port 8090
+  of the driver, each query's last progress, totals since the driver started (input rows, rows dropped by the
+  watermark, the largest batch) and recent batches (`GET /progress`), and a check of the Iceberg table on the running
+  application (`GET /table`: rows, distinct (security, minute) keys, minutes without a bar per simulated date, recent
+  snapshots). The BFF finds the driver pod by label and reads both by pod IP (NetworkPolicy `spark-driver-progress`).
+  The totals restart at 0 with a new driver; K.5b's reconciliation has to account for that.
+* **API.** `GET /api/lab` adds a `spark` block to the `spark-bars` component (the application, its operator state and
+  attempt, the driver pod, `in_sync`, the spec it was started with, the progress). `GET /api/lab/spark-bars/table`
+  proxies the table check; `GET /api/lake/iceberg` reads the tables' metadata from Polaris (§4.3).
 
 **Lab consumers, runs, timeline and brokers (K.4b, found in the build).**
 * **Instance keys share one generation sequence.** The lab consumers' shared spec is key `lab-consumer`, an
@@ -648,6 +672,49 @@ status.
 * **Spark has no lag in Kafka.** Spark's Kafka source keeps its offsets in the checkpoint and never commits them, so
   Kafka Exporter shows no lag for `ex11.spark*`. The console takes Spark progress from the driver metrics instead.
   That's a lesson too.
+
+**As built (K.5a).**
+* **Deduplication.** The bars query drops duplicate `event_id`s within the watermark
+  (`dropDuplicatesWithinWatermark`) before it aggregates, so an at-least-once producer's retries don't count twice,
+  as K.5b's batch de-duplicates. Two stateful operators in append mode share the watermark; late rows are dropped by
+  the first one, and the progress sums `numRowsDroppedByWatermark` over both.
+* **Open and close** are `min_by`/`max_by` of the price by `(event_time, seq)`: `first()` has no defined order in a
+  streaming aggregation. VWAP is summed in DECIMAL and divided once, then cast to a double.
+* **Settings fixed in the application:** `spark.sql.shuffle.partitions` 6 (the number of state stores, fixed in the
+  checkpoint; Spark's default 200 would make 200 RocksDB instances per operator), session time zone UTC, RocksDB with
+  changelog checkpointing, `kafka.isolation.level` `read_committed` (market-sim's transactional mode),
+  `failOnDataLoss` false (retention and the Lab's DeleteRecords move the log start), the Kafka CA as a PEM
+  truststore (`kafka.ssl.truststore.type=PEM`, the same `ca.crt` the Rust components read; no PKCS12 copy).
+* **What the platform's defaults don't fit here.** The example's identity can't write the History Server's
+  `lakehouse/spark-events/`, so the event log is off. Iceberg data files use the credentials Polaris vends for the
+  table's location (`lakehouse/warehouse/ex11_markets/…`); S3A (the checkpoints) uses the `spark` ServiceAccount's
+  web identity, whose RustFS policy has `checkpoints/` only.
+* **The bars topic** gets the CloudEvents binary-mode headers (§3.3) from the Kafka sink's `headers` column; `ce_id`
+  is `spark-bars:bar:<security_id>:<window_start>`, so a replayed bar has the same id.
+* **The table** has `write.metadata.delete-after-commit.enabled` (50 metadata versions). Snapshots aren't expired:
+  a commit every 10 s adds about 8,600 snapshots a day, which the lab's teardown removes. Expiry is a K.6 lever if a
+  long run needs it.
+* **The platform image has no pandas or pyarrow** (checked in the K.5a build), so K.5b takes the interval-join
+  fallback above, not `transformWithStateInPandas`.
+* **A local test** (`spark/test_bars_stream.py`) runs the pipeline in the platform image without Kafka or Polaris:
+  text files in, a Hadoop Iceberg catalog out. It covers OHLCV and VWAP, the de-duplication, a watermark drop, the
+  bar-1m.v1 records and their headers, a restart with the checkpoint (no duplicates) and one without it (duplicates).
+
+**Found in the verify (K.5a).**
+* **The operator never watched the namespace.** It reads `watchedNamespaces` only at start (dynamic config is off),
+  and the chart doesn't roll it when its ConfigMap changes; K.1 added `ex-11-kafka-markets` a day after its last
+  start, so the first `SparkApplication` got no status at all. The platform's operator pod now carries the list as
+  an annotation, so a new namespace rolls it.
+* **Polaris saw no principal role.** It maps `polaris-*` entries of the token's `groups` claim, which only the
+  `microprofile-jwt` scope emits, and Keycloak applies a client scope with role scope mappings only to a subject
+  holding one of those roles: requesting the scope was silently ignored. `_lib/polaris.sh` gives each client its own
+  `groups` mapper (realm roles, filtered by the client's scope mappings).
+* **Vended credentials failed for reads.** For a read-only vend Polaris adds `kms:Decrypt` on
+  `arn:aws:kms:<region>:<account>:key/*` to the session policy, and RustFS STS rejects the policy. The platform's
+  kind catalog now sets `kmsUnavailable` (RustFS has no KMS), as Polaris's own RustFS test does.
+* **The first spec change didn't show as pending.** A stream started from the Git defaults was stamped generation 0,
+  the same as the first control record; it now has no generation until a record exists.
+* Argo CD's Role in the namespace needed `configmaps` (the jobs ConfigMap).
 
 ### 7.4 Batch reconciliation (K.5b)
 
@@ -886,7 +953,8 @@ examples/11-kafka-markets/
                ex11-common (Kafka config, CloudEvents, control, consumer framework, timeline events)
   console/     the SPA (React + TypeScript, Vite); the BFF is crates/kafka-console (Rust, axum; serves the
                built SPA), so UI-only changes retag only the console image
-  spark/       bars_stream.py, bars_batch.py, reconcile.py
+  spark/       bars_stream.py (K.5a; kustomization.yaml makes ConfigMap ex11-spark-jobs), test_bars_stream.py (local
+               test in the platform image), bars_batch.py, reconcile.py (K.5b)
   experiments/ lib.sh (§11.1 levers + evidence), one script per experiment (G6 in K.4, the rest in K.6),
                results/<id>/<UTC>.md (generated; selected ones are quoted in LAB.md)
 ```
@@ -900,7 +968,9 @@ examples/11-kafka-markets/
   * `rustfs.sh` (K.1): bucket and policy ensure/delete, leftovers;
   * `kafka.sh` (K.1): run an `ex11-lab` Job as a given identity, and wait for `KafkaTopic`/`KafkaUser` readiness;
   * `oidc.sh` (K.2): scripted code-flow sign-in;
-  * `polaris.sh` (K.5).
+  * `polaris.sh` (K.5a, with `polaris.py`): the Iceberg namespace, a principal and catalog role per grant (`rw` or
+    `ro` on that namespace only), the realm roles and client-level scope mappings, and their deletion. Polaris calls
+    run in a one-shot pod in `polaris` with the root credentials, like the platform's polaris-config Job.
 
 **verify.sh grows per step:**
 * **K.1:**

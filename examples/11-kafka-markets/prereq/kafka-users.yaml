@@ -6,7 +6,7 @@
 # assign-only readers (control, state, verification) still need `Describe` on
 # their reader group `ex11.<component>.reader`: librdkafka's assign() runs a
 # group handle that looks up the group coordinator. They never join or commit.
-# K.1 identities, lake-sink (K.4a), lab-consumer (K.4b); Spark arrives with K.5.
+# K.1 identities, lake-sink (K.4a), lab-consumer (K.4b), Spark (K.5a).
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -193,3 +193,35 @@ spec:
         operations: [Read, Delete]
       - resource: {type: transactionalId, name: ex11.lab, patternType: prefix}
         operations: [Write, Describe]
+---
+# Spark jobs (K.5a): OAuth-over-PLAIN, the platform's Spark precedent (the broker
+# exchanges the client id and secret for a token). The Kafka source assigns
+# partitions and keeps its offsets in the checkpoint; its consumers' group ids
+# start with groupIdPrefix ex11.spark. Poison trades stay in lake-sink's DLQ, so
+# no DLQ write (DESIGN §4.1, found in the K.5a build).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-spark
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11.markets.trades.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.quotes.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.instruments.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.scratch., patternType: prefix}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.markets.bars.1m.v1, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: group, name: ex11.spark, patternType: prefix}
+        operations: [Read, Describe]
