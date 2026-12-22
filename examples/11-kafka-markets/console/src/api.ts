@@ -386,6 +386,81 @@ export interface LabComponent {
   instances: LabInstance[];
   instance_count: number;
   overrides: Record<string, LabControl>;
+  // The Spark bars stream (role "spark", K.5a): its SparkApplication, driver and progress.
+  spark?: SparkStatus;
+}
+
+export interface SparkQuery {
+  name: string;
+  id: string | null;
+  started_at: string | null;
+  terminated: { exception: string | null } | null;
+  batches: number;
+  input_rows: number;
+  rows_dropped_by_watermark: number;
+  max_batch_rows: number;
+  last: {
+    batch_id: number;
+    timestamp: string;
+    input_rows: number;
+    input_rows_per_s: number | null;
+    processed_rows_per_s: number | null;
+    trigger_ms: number | null;
+    watermark: string | null;
+    sink_rows: number | null;
+    rows_dropped_by_watermark: number;
+    state_rows: number;
+    state_bytes: number;
+  } | null;
+  recent: { batch_id: number; timestamp: string; input_rows: number; trigger_ms: number | null; rows_dropped_by_watermark: number }[];
+}
+
+export interface SparkStatus {
+  error?: string;
+  application?: string | null;
+  running?: boolean;
+  created?: string;
+  started_by?: string;
+  generation?: number | null;
+  in_sync?: boolean;
+  started_spec?: Record<string, unknown> | null;
+  state?: string | null;
+  state_message?: string | null;
+  state_since?: string | null;
+  attempt?: { id?: number; restartCounter?: number; failureRestartCounter?: number } | null;
+  driver?: { name: string; phase: string; ip: string | null; created: string; restarts: number } | null;
+  progress?: { error?: string; app_id?: string; driver_started_at?: string; settings?: Record<string, unknown>; queries?: Record<string, SparkQuery> } | null;
+}
+
+// The driver's check of lakehouse.ex11_markets.bars_1m (GET /api/lab/spark-bars/table).
+export interface BarsTableCheck {
+  table: string;
+  rows: number;
+  keys: number;
+  duplicates: number;
+  latest_window_end: string | null;
+  latest_computed_at: string | null;
+  dates: { sim_date: string; rows: number; minutes: number; first: string; last: string; missing_minutes: number }[];
+  snapshot_count: number;
+  snapshots: { committed_at: string; snapshot_id: string; operation: string; added_records: number | null; total_records: number | null; query_id: string | null; epoch_id: string | null }[];
+}
+
+// The example's Iceberg tables in Polaris (GET /api/lake/iceberg, K.5a).
+export interface IcebergView {
+  catalog: string;
+  namespace: string;
+  exists: boolean;
+  principal?: string;
+  tables: {
+    name: string;
+    location: string;
+    format_version: number;
+    current_snapshot_id: number | null;
+    schema: { name: string; type: unknown; required: boolean }[] | null;
+    partitioning: { name: string; transform: string }[] | null;
+    snapshot_count: number;
+    snapshots: { snapshot_id: number; timestamp_ms: number; summary: Record<string, string> }[];
+  }[];
 }
 
 export interface RunState {

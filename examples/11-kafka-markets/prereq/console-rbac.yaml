@@ -3,7 +3,10 @@
 # GitOps-managed (KafkaTopic), show the ACLs (KafkaUser, K.2b) and the cluster's
 # version and node pools (Kafka, KafkaNodePool). Read-only; RBAC can't narrow it
 # to the example's objects, so the BFF filters on ex11.* itself.
-# K.5 adds the SparkApplication rights in the example namespace.
+# K.5a: in the example namespace, the BFF creates and deletes the Spark bars
+# stream's SparkApplication (the Lab's Start and Stop, D55) and finds its driver
+# pod, whose progress endpoint it reads. RBAC stays out of the `examples` project,
+# so this Role is admin-applied too.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -27,6 +30,37 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: ex-11-kafka-markets-console-read
+subjects:
+  - kind: ServiceAccount
+    name: kafka-console
+    namespace: ex-11-kafka-markets
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ex-11-kafka-markets-console-spark
+  namespace: ex-11-kafka-markets
+  labels:
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+rules:
+  - apiGroups: ["spark.apache.org"]
+    resources: ["sparkapplications"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ex-11-kafka-markets-console-spark
+  namespace: ex-11-kafka-markets
+  labels:
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ex-11-kafka-markets-console-spark
 subjects:
   - kind: ServiceAccount
     name: kafka-console

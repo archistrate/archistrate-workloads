@@ -45,15 +45,28 @@ actions marked and, for a group, the evidence: per partition the moves and their
 A read-only **Brokers** panel shows leaders, ISR and the quorum. [experiments/G6.sh](experiments/G6.sh) runs the
 worked example G6 (stop one of two consumers) end to end and writes a results file.
 
+**What it adds (K.5a):** a **Spark Structured Streaming** job, [spark/bars_stream.py](spark/bars_stream.py), shipped as
+ConfigMap `ex11-spark-jobs` and run on the platform's Spark image in this namespace (platform ADR 0010). It turns
+trades into 1-minute OHLCV + VWAP bars in the Iceberg table `lakehouse.ex11_markets.bars_1m` (Polaris; exactly-once:
+Iceberg skips an epoch its snapshots already record), and a second query publishes them to
+`ex11.markets.bars.1m.v1`; both keep S3 checkpoints in `s3://ex-11-kafka-markets/checkpoints/`. The Lab's **Spark:
+bars stream** panel starts and stops it (the BFF creates and deletes the `SparkApplication`), with
+`maxOffsetsPerTrigger`, the trigger, the watermark, the starting offsets and the checkpoint's name as its spec, and
+shows the driver's own progress (Spark keeps its Kafka offsets in the checkpoint, so there is no group lag to show).
+The **Lake** page lists the table's Iceberg snapshots from Polaris. `deploy.sh` creates the Iceberg namespace and a
+Polaris principal per identity (`_lib/polaris.sh`), limited to that namespace; `teardown.sh` removes the tables,
+namespace and principals.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
-console (K.2–K.3b), the lake sink and auditor (K.4a) and lab consumers (K.4b), Spark (K.5), the experiments (K.6) and ClickHouse
-(K.7).
+console (K.2–K.3b), the lake sink and auditor (K.4a) and lab consumers (K.4b), Spark (K.5a bars, K.5b reconciliation), the
+experiments (K.6) and ClickHouse (K.7).
 
 | Layer | Where |
 |---|---|
 | Kafka OAUTHBEARER (OIDC client credentials) on the `internal` listener; principal = the token's `azp` | platform `infrastructure/AUTH.md` §4.1, §4.7; workloads [ADR 0003](../../docs/adr/0003-kafka-clients-and-event-contracts.md) |
 | ACL-only `KafkaUser`s, literal or prefixed on `ex11.` | [prereq/kafka-users.yaml](prereq/kafka-users.yaml) |
 | Data-plane grants for the namespace (listener peer, CA reader, RustFS, Polaris, Spark) | platform ADR 0010 |
+| Iceberg: one namespace, a Polaris principal per identity (realm role `polaris-ex-11-kafka-markets-*`) | [../_lib/polaris.sh](../_lib/polaris.sh), DESIGN §4.3 |
 | Images: native amd64/arm64, `inputs-<hash>` tags, digest pins | workloads [ADR 0002](../../docs/adr/0002-workload-images.md) |
 
 ```mermaid
@@ -70,7 +83,7 @@ flowchart LR
     T[(ex11.markets.trades/quotes/instruments.v1)]
     C[(ex11.lab.control.v1 / state.v1 / events.v1)]
   end
-  KC[Keycloak realm platform<br/>6 clients, one per component]
+  KC[Keycloak realm platform<br/>7 clients, one per component]
   S3[(RustFS bucket ex-11-kafka-markets)]
   SIM -- OAUTHBEARER --> T
   SIM -- spec in, status + checkpoint out --> C
@@ -87,6 +100,12 @@ flowchart LR
   CON -- lake browser, read-only --> S3
   CON -- /report --> AUD
   PROM -. PodMonitor ex11-lab .-> SINK & AUD & LCON
+  CON -- creates / deletes --> SPK[SparkApplication ex11-bars-stream<br/>driver + executor, K.5a]
+  T -- OAuth-over-PLAIN --> SPK -- bars_1m, vended credentials --> ICE[(Iceberg lakehouse.ex11_markets<br/>Polaris)]
+  SPK -- bars --> BARS[(ex11.markets.bars.1m.v1)]
+  SPK -- checkpoints, web identity --> S3
+  CON -- driver progress :8090 --> SPK
+  CON -- table metadata, reader principal --> ICE
 ```
 
 ## The generator
@@ -219,6 +238,17 @@ the append-only audit topic, empty groups only), and the role.
 * **Brokers (read-only)** (K.4b): per broker the quorum state, leaders and under-replicated partitions (all topics,
   Prometheus) and the example's leaders, replicas and ISR memberships, with any under-replicated or offline `ex11`
   partition. Stopping a broker stays an experiment-script action (`EX11_DISRUPTIVE=1`, K.6b).
+* **Spark: bars stream** (K.5a, DESIGN §7.3): **Start** creates the `SparkApplication` `ex11-bars-stream` from the
+  spec (1 driver + 1 executor, 1g each, about 2.8 GiB together; `restartPolicy: Always`), **Restart now** and
+  **Stop** delete it first (typed confirmation). The spec (key `spark-bars`) applies at the next start:
+  `max_offsets_per_trigger` (★ 20,000; B5), `trigger_s` (★ 10), `watermark_s` (★ 120 simulated seconds; S1),
+  `starting_offsets` (★ `earliest`, used only without a checkpoint) and `checkpoint` (★ `main`: the directory under
+  `checkpoints/<query>/`; a new name starts without one, R2, so it needs the typed confirmation). The panel shows the
+  operator's state, the driver and, per query, the driver's progress since it started: batches, input rows, the
+  largest batch, rows dropped by the watermark, the watermark and the state size. **Check the Iceberg table** counts
+  bars, duplicate (security, minute) keys and minutes without a bar per simulated date on the running application,
+  next to the latest snapshots' streaming query id and epoch. Audited as `lab-spark-start`, `lab-spark-restart`,
+  `lab-spark-stop`.
 * **Platform (read-only):** Cruise Control (switched by a platform script, P9, because it rolls the shared brokers),
   Kafka Exporter, the metrics reporter, and whether Prometheus scrapes the lab's consumers (PodMonitor `ex11-lab`).
 * Changes that disrupt the data (`universe`, `seed`, `delivery`, `partitioner`, `key_mode`, and a preset or reset
@@ -235,6 +265,11 @@ the append-only audit topic, empty groups only), and the role.
 * **Objects:** the bucket by prefix (`raw/<topic>/date=…/hour=…/`), and a **Parquet preview** of any object: rows, row
   groups, compression, the columns with their logical types (`price` is `DECIMAL(18,4)`), the key-value metadata
   naming the batch's topic, partition and offsets, and the first 20 rows.
+
+* **Iceberg (Polaris)** (K.5a): the tables of `lakehouse.ex11_markets`, read from Polaris as the console's own
+  principal `service-account-ex-11-kafka-markets-console-bff` (a reader on that namespace only): location, identity
+  partition on `sim_date`, columns, and the last 20 snapshots with their added and total rows and the streaming query
+  id and epoch that make the sink exactly-once.
 
 The same objects show in the RustFS console (`https://rustfs.kind.archistrate.dev`, bucket `ex-11-kafka-markets`)
 for members of `rustfs-viewers`/`rustfs-admins`.
@@ -267,8 +302,9 @@ examples/11-kafka-markets/verify.sh
 examples/11-kafka-markets/teardown.sh
 ```
 
-`deploy.sh` generates the six Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
-the `KafkaTopic`s, `KafkaUser`s and `KeycloakOIDCClient`s), creates the RustFS bucket and per-ServiceAccount policies,
+`deploy.sh` generates the seven Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
+the `KafkaTopic`s, `KafkaUser`s and `KeycloakOIDCClient`s), creates the Iceberg namespace `lakehouse.ex11_markets`
+with its Polaris roles and principals (and the realm roles that map to them), the RustFS bucket and per-ServiceAccount policies,
 writes the first control record (`EX11_UNIVERSE`, `EX11_SPEED`, `EX11_RATE`, `EX11_SEED`), then lets Argo CD sync
 `manifests/`. For the console it also generates the sign-in client's and oauth2-proxy's cookie secrets, applies the
 console's read Role in `kafka`, and creates the three throwaway users. Re-running it resets `market-sim`'s spec to the Git defaults plus those overrides.
@@ -282,6 +318,15 @@ lab console-bff control --key market-sim/run/demo --spec '{"count": 100000, "tar
 lab console-bff control --delete   # a tombstone: back to the Git defaults
 lab console-bff control --component lab-consumer --key lab-consumer/0 --spec '{"state": "running"}'
 lab lab evidence --group ex11.lab-consumer.demo --topic ex11.markets.trades.v1   # the timeline's analysis, as JSON
+lab console-bff control --component spark-bars --spec '{"max_offsets_per_trigger": 500}'   # applies at the next start
+```
+
+The Spark job's pipeline runs locally (no Kafka, no Polaris: text files in, a Hadoop Iceberg catalog out) in the
+platform image:
+
+```bash
+docker run --rm -v "$PWD/examples/11-kafka-markets/spark:/jobs:ro" \
+  ghcr.io/archistrate/images/spark:4.0.4-1 /opt/spark/bin/spark-submit /jobs/test_bars_stream.py
 ```
 
 ## Experiments (K.4b: G6; K.6: the rest)
@@ -315,14 +360,14 @@ consumers panel.
 ```text
 ==> Positive checks
   ok   Application ex-11-kafka-markets is Synced/Healthy in project examples
-  ok   StatefulSets, Deployments, HTTPRoute, ServiceAccount, ExternalSecret, NetworkPolicy and PodMonitor are tracked by ex-11-kafka-markets
+  ok   StatefulSets, Deployments, HTTPRoute, ServiceAccount, ExternalSecret, NetworkPolicy, PodMonitor and the Spark jobs ConfigMap are tracked by ex-11-kafka-markets
   ok   market-sim-0 is ready
   ok   lake-sink-0 and market-auditor-0 are ready
   ok   the 8 lab consumers (lab-consumer-0 … -7) are ready
   ok   kafka-console and its oauth2-proxy are ready
   ok   the Strimzi cluster CA was copied into ex-11-kafka-markets by ESO
   ok   10 KafkaTopics are Ready
-  ok   6 KafkaUsers are Ready
+  ok   7 KafkaUsers are Ready
   ok   RustFS bucket ex-11-kafka-markets and the 3 ServiceAccount policies exist
   ok   the schema fixtures pass and fail as labelled
   ok   offsets advance on every partition of ex11.markets.trades.v1 and ex11.markets.quotes.v1 (as ex-11-kafka-markets-lab)
@@ -428,6 +473,22 @@ consumers panel.
   ok   viewer: the brokers panel: 3 brokers, every ex11 partition led and fully replicated
   ok   viewer: the 8 lab consumers are stopped again
   ok   every lab-consumer and run change is in ex11.lab.audit.v1 (ok, denied, error)
+==> Console (K.5a): the Spark bars stream (Iceberg, Kafka, checkpoints)
+  ok   Polaris: namespace lakehouse.ex11_markets, its 2 roles and principals, and the 2 polaris-* realm roles exist
+  ok   viewer: the Lab shows the bars stream stopped, at the Git defaults
+  ok   the BFF refuses a viewer's start, a stop without the confirmation or of nothing, and a new checkpoint without the confirmation
+  ok   market-sim produces (a simulated day, not the night)
+  ok   admin: starts the bars stream (a second start is refused, 409); both queries run
+  ok   bars land in Iceberg lakehouse.ex11_markets.bars_1m, no duplicate (security, minute)
+  ok   bars land on ex11.markets.bars.1m.v1 and match bar-1m.v1
+  ok   viewer: the Lake page reads bars_1m from Polaris (identity(sim_date), snapshots with the streaming query id)
+  ok   a killed driver comes back and resumes from its S3 checkpoint: more rows, no duplicates (S3)
+  ok   admin: a restart with its checkpoint (typed confirmation) adds rows and no duplicates (R2)
+  ok   market-sim produces (a simulated day, not the night)
+  ok   admin: a new checkpoint from latest after 60 s down leaves minutes without a bar, no duplicates (R2)
+  ok   admin: a new checkpoint from earliest duplicates bars, in micro-batches of at most 500 records (R2, B5)
+  ok   admin: the spec back to the Git defaults, then Stop: no SparkApplication, no Spark pod
+  ok   every Spark action of this run is in ex11.lab.audit.v1 (ok, denied, error)
 ==> Console negative checks
   ok   nobody (ex-11-kafka-markets-nobody, no Kafka role) is refused by oauth2-proxy (403)
   ok   viewer: messages of a non-ex11 topic (app-events) are not found (404)
@@ -454,7 +515,9 @@ the run's Unix time, so each run's audit records are told apart. The K.3b checks
 first batch keeps the 300 s rotation it opened with, the crash and pause checks wait for new batches, and three
 checks wait out the night between simulated days (up to 6 minutes) because no batch closes without new records. The
 K.4b checks add about 3 minutes: two short G6 runs (20,000 events each), and the cleanup of a static member's group
-waits out its 45 s session. The
+waits out its 45 s session. The K.5a checks add 15–25 minutes: each start of the Spark application takes 1–3 minutes
+(the first one also pulls the Spark image), the driver kill waits out the operator's 15 s restart back-off, and the
+`latest` case stays down for 60 s so the gap spans several simulated minutes. The
 audit checks read the audit topic from its end offset at the start of their section, not from a workstation
 timestamp: kind's Docker VM clock drifts (it was 5 s behind), and reads that lose their connection to the remote
 kind host (HTTP 000) are retried.
@@ -469,11 +532,14 @@ kind host (HTTP 000) are retried.
 | lake-sink | `ex-11-kafka-markets-lake-sink` | `lake-sink` (group `ex11.lake-sink`, static membership; writes the DLQs); S3 by web identity as ServiceAccount `lake-sink` (RustFS policy `raw/` read-write) |
 | lab-consumer | `ex-11-kafka-markets-lab-consumer` | the 8 lab consumers: groups `ex11.lab-consumer.<name>` (control reader `ex11.lab-consumer.reader`), reading `ex11.markets.*` and `ex11.scratch.*`, writing `<topic>.out` (scratch) in transactions `ex11.lab-consumer.<instance>`; reads its own status on the state topic |
 | ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
+| spark | `ex-11-kafka-markets-spark` | the Spark bars stream: OAuth-over-PLAIN (the broker exchanges the client id and secret), reads trades (`groupIdPrefix` `ex11.spark`, offsets in the checkpoint), writes `ex11.markets.bars.1m.v1`; Polaris principal `service-account-ex-11-kafka-markets-spark` (writer on `lakehouse.ex11_markets`); S3 checkpoints by web identity as ServiceAccount `spark` (RustFS policy `checkpoints/` read-write) |
 
 The console's **sign-in** client `ex-11-kafka-markets-console` is separate: oauth2-proxy runs the authorization-code
 flow with it, and the BFF accepts only access tokens issued to it (`azp`) that carry `kafka-viewer` or
 `kafka-admin`. Its Kafka reads use the `console-bff` identity above, and its ServiceAccount `kafka-console` reads the
-Strimzi resources in `kafka` (`prereq/console-rbac.yaml`).
+Strimzi resources in `kafka` and creates and deletes the bars stream's `SparkApplication` here
+(`prereq/console-rbac.yaml`). The same Keycloak client, with realm role `polaris-ex-11-kafka-markets-reader` mapped
+into its tokens, is the BFF's Polaris principal (read-only metadata of `lakehouse.ex11_markets`).
 
 `assign`-only readers (the control and state topics, verification) need `Describe` on a reader group
 `ex11.<component>.reader`: librdkafka's `assign()` runs a group handle that looks up the group coordinator. They
@@ -505,6 +571,7 @@ tenant claims (Phase 1).
 ## Known residue
 
 Transactional ids (`ex11.market-sim.*`, `ex11.lab-consumer.*`) expire on the brokers after `transactional.id.expiration.ms` (7 days); they
-can't be listed or deleted without cluster admin rights. A record lake-sink sent to a DLQ is sent again when its batch
+can't be listed or deleted without cluster admin rights. Polaris drops the Iceberg tables without purging their files
+(the catalog doesn't enable it), so `teardown.sh` removes `lakehouse/warehouse/ex11_markets/` with RustFS's root keys. A record lake-sink sent to a DLQ is sent again when its batch
 is replayed (at-least-once); the DLQs are deleted with the topics. The namespace and its Spark `spark` ServiceAccount are
 platform-owned and stay.

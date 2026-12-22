@@ -33,8 +33,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use ex11_common::control::{
     AuditorKnobs, AuditorSpec, ControlKind, ControlRecord, GENERATION_HEADER, LabConsumerKnobs,
-    LabConsumerSpec, LakeSinkKnobs, LakeSinkSpec, MarketSimSpec, RunSpec, RunState, StateBody,
-    StateRecord, Status, header_generation, keys,
+    LabConsumerSpec, LakeSinkKnobs, LakeSinkSpec, MarketSimSpec, RunSpec, RunState, SparkBarsKnobs,
+    SparkBarsSpec, StateBody, StateRecord, Status, header_generation, keys,
 };
 use ex11_common::events::LabEvent;
 use ex11_common::kafka::KafkaEnv;
@@ -58,6 +58,7 @@ pub const NEXT_DAY: &str = "next simulated day";
 pub const NEW_SESSION: &str = "restarts the producer session";
 pub const NEXT_BATCH: &str = "next batch";
 pub const REBUILDS: &str = "rebuilds the consumer (a rebalance)";
+pub const NEXT_START: &str = "next start (or restart now)";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Preset {
@@ -70,7 +71,7 @@ pub struct Preset {
 pub struct Component {
     pub name: &'static str,
     pub title: &'static str,
-    /// `producer`, `consumer` or `job`: the panel it gets.
+    /// `producer`, `consumer`, `consumers` or `spark`: the panel it gets.
     pub role: &'static str,
     /// The sub-schema of `control.v1.json` its spec follows.
     pub schema_def: &'static str,
@@ -117,7 +118,13 @@ fn auditor_desired(spec: &Value) -> Result<Value, String> {
     serde_json::to_value(knobs).map_err(|e| e.to_string())
 }
 
-/// The lab's components (K.3b: the producer; K.4a: lake-sink and the auditor; K.4b: the lab consumers; K.5 adds Spark).
+fn spark_bars_desired(spec: &Value) -> Result<Value, String> {
+    let spec: SparkBarsSpec = serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?;
+    let knobs = SparkBarsKnobs::default().apply(&spec)?;
+    serde_json::to_value(knobs).map_err(|e| e.to_string())
+}
+
+/// The lab's components (K.3b: the producer; K.4a: lake-sink and the auditor; K.4b: the lab consumers; K.5a: the Spark bars stream).
 pub fn components() -> Vec<Component> {
     let defaults = market_sim::config::Config::defaults().knobs;
     let burst = (defaults.rate * 10.0).min(2000.0);
@@ -250,6 +257,41 @@ pub fn components() -> Vec<Component> {
             ],
             desired: lab_consumer_desired,
             instances: LAB_CONSUMERS,
+        },
+        Component {
+            name: crate::spark::COMPONENT,
+            title: "Spark: bars stream",
+            role: "spark",
+            schema_def: "spark_bars_spec",
+            defaults: serde_json::to_value(SparkBarsKnobs::default()).unwrap_or_default(),
+            // The console creates the SparkApplication from the spec: every field waits for a start.
+            applies: [
+                "max_offsets_per_trigger",
+                "trigger_s",
+                "watermark_s",
+                "starting_offsets",
+                "checkpoint",
+            ]
+            .into_iter()
+            .map(|f| (f, NEXT_START))
+            .collect(),
+            // A new checkpoint replays from starting_offsets: a gap (latest) or duplicate bars (earliest), R2.
+            disruptive: &["checkpoint"],
+            presets: vec![
+                Preset {
+                    name: "default",
+                    description: "every setting back to the Git defaults (checkpoint main)",
+                    patch: json!({"max_offsets_per_trigger": null, "trigger_s": null,
+                                  "watermark_s": null, "starting_offsets": null, "checkpoint": null}),
+                },
+                Preset {
+                    name: "small-batches",
+                    description: "at most 500 records per micro-batch, every 5 s: maxOffsetsPerTrigger bounds a catch-up (B5)",
+                    patch: json!({"max_offsets_per_trigger": 500, "trigger_s": 5}),
+                },
+            ],
+            desired: spark_bars_desired,
+            instances: 0,
         },
     ]
 }
@@ -511,6 +553,25 @@ impl Lab {
     fn loaded(&self) -> bool {
         self.view.read().expect("lab view lock").loaded
     }
+
+    /// 503 until the control topic has been read to its end.
+    pub fn ensure_loaded(&self) -> Result<(), ApiError> {
+        if self.loaded() {
+            Ok(())
+        } else {
+            Err(ApiError::Unavailable(
+                "the console is still reading the control topic: try again in a few seconds".into(),
+            ))
+        }
+    }
+
+    /// A component's current spec and its generation (0 and `{}` before its first record).
+    pub fn spec_of(&self, component: &str) -> Result<(u64, Value), ApiError> {
+        self.component(component)?;
+        Ok(self
+            .current(component)
+            .map_or((0, json!({})), |e| (e.generation, e.spec)))
+    }
 }
 
 fn reader(env: &KafkaEnv) -> Result<StreamConsumer> {
@@ -699,12 +760,17 @@ fn runs_view(lab: &Lab) -> Vec<RunEntry> {
 /// `GET /api/lab`: every component's spec next to its status, and the platform's
 /// read-only switches.
 pub async fn overview(_: Viewer, State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
-    let components: Vec<Value> = s
+    let mut components: Vec<Value> = s
         .lab
         .components
         .iter()
         .map(|c| component_view(&s.lab, c))
         .collect();
+    // The bars stream's status is its SparkApplication and driver, not a status record.
+    for c in components.iter_mut().filter(|c| c["role"] == "spark") {
+        let generation = c["generation"].as_u64();
+        c["spark"] = crate::spark::status(&s, generation).await;
+    }
     let loaded = s.lab.loaded();
     Ok(Json(json!({
         "loaded": loaded,
@@ -950,7 +1016,7 @@ async fn write_control(
 }
 
 /// A Lab action on the timeline (DESIGN §5.1: the Timeline marks them). Best effort.
-async fn mark(s: &AppState, user: &str, action: &str, target: &str, details: Value) {
+pub(crate) async fn mark(s: &AppState, user: &str, action: &str, target: &str, details: Value) {
     let mut details = details;
     details["action"] = json!(action);
     details["target"] = json!(target);
@@ -1661,6 +1727,25 @@ mod tests {
             .unwrap();
         let d = (auditor.desired)(&json!({"reset_view": "2026-12-21T17:00:00.000000Z"})).unwrap();
         assert_eq!(d["running"], json!(true));
+    }
+
+    #[test]
+    fn spark_bars_specs_follow_the_jobs_rules() {
+        let spark = components()
+            .into_iter()
+            .find(|c| c.name == crate::spark::COMPONENT)
+            .unwrap();
+        let before = (spark.desired)(&json!({})).unwrap();
+        assert_eq!(before["checkpoint"], "main");
+        assert!((spark.desired)(&json!({"max_offsets_per_trigger": 99})).is_err());
+        assert!((spark.desired)(&json!({"checkpoint": "../platform"})).is_err());
+        assert!((spark.desired)(&json!({"checkpoint": "-x"})).is_err());
+        let fresh =
+            (spark.desired)(&json!({"checkpoint": "r2-latest", "starting_offsets": "latest"}))
+                .unwrap();
+        assert_eq!(disruptive_changes(&spark, &before, &fresh), ["checkpoint"]);
+        let bounded = (spark.desired)(&json!({"max_offsets_per_trigger": 500})).unwrap();
+        assert!(disruptive_changes(&spark, &before, &bounded).is_empty());
     }
 
     #[test]

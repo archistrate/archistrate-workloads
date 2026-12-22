@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Deploy example 11-kafka-markets (K.1: the generator, topics, identities and
 # harness; K.2: the Kafka console behind oauth2-proxy, its login client and
-# three throwaway users: viewer, admin, nobody). Idempotent. Overrides, written as the first control record:
+# three throwaway users: viewer, admin, nobody; K.5a: the Spark identity and the
+# Iceberg namespace lakehouse.ex11_markets in Polaris; the console starts the
+# Spark bars stream itself, from the Lab). Idempotent. Overrides, written as the first control record:
 #   EX11_UNIVERSE (22-1000, ★100)  EX11_SPEED (1-60, ★10)  EX11_RATE (1-2000, ★200)  EX11_SEED (★42)
 # Re-running resets market-sim's spec to the Git defaults plus these overrides.
 set -euo pipefail
@@ -29,6 +31,9 @@ kc_clients_wait
 
 ex_log "Throwaway console users (passwords in Secret $EX_NAMESPACE/$CONSOLE_USERS_SECRET)"
 console_users_ensure
+
+ex_log "Polaris: Iceberg namespace lakehouse.$ICEBERG_NAMESPACE, its roles and principals"
+ex_polaris_apply "$ICEBERG_NAMESPACE" "${POLARIS_GRANTS[@]}"
 
 ex_log "RustFS bucket $BUCKET and per-ServiceAccount policies"
 ex_rustfs_apply "$BUCKET" "${RUSTFS_GRANTS[@]}"

@@ -16,6 +16,8 @@ source "$LIB/rustfs.sh"
 source "$LIB/leftovers.sh"
 # shellcheck source=../_lib/oidc.sh
 source "$LIB/oidc.sh"
+# shellcheck source=../_lib/polaris.sh
+source "$LIB/polaris.sh"
 
 ex_init "$(dirname "${BASH_SOURCE[0]}")"
 
@@ -24,7 +26,7 @@ ex_init "$(dirname "${BASH_SOURCE[0]}")"
 # <client>-oidc-client in `keycloak` (the CR's secretRef) and in Secret
 # kafka-client-<component> here (client-id, client-secret). deploy.sh generates
 # them; nothing is committed.
-COMPONENTS=(market-sim console-bff auditor lab lake-sink lab-consumer)
+COMPONENTS=(market-sim console-bff auditor lab lake-sink lab-consumer spark)
 client_id() { printf '%s-%s' "$EX_APP" "$1"; }
 kc_secret() { printf '%s-oidc-client' "$(client_id "$1")"; }
 ns_secret() { printf 'kafka-client-%s' "$1"; }
@@ -44,6 +46,12 @@ BUCKET="$EX_NAMESPACE"
 RUSTFS_GRANTS=("lake-sink raw/:rw" "spark checkpoints/:rw raw/:ro" "kafka-console *:ro")
 RUSTFS_SAS=(lake-sink spark kafka-console)
 KAFKA_TOPICS_FILE="$EX_DIR/prereq/kafka-topics.yaml"
+# Iceberg namespace lakehouse.ex11_markets and nothing else (DESIGN §4.3, K.5a):
+# Spark writes it, the console's BFF reads its metadata.
+ICEBERG_NAMESPACE="ex11_markets"
+POLARIS_GRANTS=("writer:rw spark" "reader:ro console-bff")
+# The Spark bars stream: the console creates it with this name and label (K.5a).
+SPARK_APP="ex11-bars-stream"
 
 # pinned_image <repo>: the pinned image (repo@digest) from manifests/kustomization.yaml.
 pinned_image() {

@@ -1,6 +1,8 @@
-//! Read-only Kubernetes access with the pod's ServiceAccount token: the Strimzi
-//! custom resources in `kafka` that mark a topic as GitOps-managed and describe
-//! the cluster (Role `kafka-console-strimzi-read`, prereq/console-rbac.yaml).
+//! Kubernetes access with the pod's ServiceAccount token (prereq/console-rbac.yaml):
+//! reads of the Strimzi custom resources in `kafka` that mark a topic as
+//! GitOps-managed and describe the cluster, and (K.5a) creating and deleting the
+//! Spark bars stream's `SparkApplication` in the example namespace and finding
+//! its driver pod.
 
 use std::path::Path;
 
@@ -83,6 +85,73 @@ impl Kube {
             }
         }
         Ok(items)
+    }
+}
+
+/// What a write answered.
+#[derive(Debug)]
+pub enum Write {
+    Done,
+    /// 409 (already exists), with the API server's message.
+    Conflict(String),
+    /// 404 (already gone).
+    NotFound,
+}
+
+impl Kube {
+    /// The namespace this pod runs in (the ServiceAccount's), if in a cluster.
+    pub fn namespace() -> Option<String> {
+        std::fs::read_to_string(Path::new(SA_DIR).join("namespace"))
+            .ok()
+            .map(|n| n.trim().to_owned())
+    }
+
+    async fn write(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Write> {
+        let Some((base, http, token_path)) = &self.inner else {
+            anyhow::bail!("no in-cluster credentials");
+        };
+        let token =
+            std::fs::read_to_string(token_path).context("reading the ServiceAccount token")?;
+        let mut req = http
+            .request(method.clone(), format!("{base}{path}"))
+            .bearer_auth(token.trim());
+        if let Some(b) = body {
+            req = req.json(b);
+        }
+        let resp = req
+            .send()
+            .await
+            .with_context(|| format!("{method} {path}"))?;
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        let message = v
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        match status.as_u16() {
+            200..=299 => Ok(Write::Done),
+            404 => Ok(Write::NotFound),
+            409 => Ok(Write::Conflict(message)),
+            _ => anyhow::bail!("{method} {path}: {status} {message}"),
+        }
+    }
+
+    /// `POST <path>` (create).
+    pub async fn create(&self, path: &str, body: &Value) -> Result<Write> {
+        self.write(reqwest::Method::POST, path, Some(body)).await
+    }
+
+    /// `DELETE <path>` (background propagation: the owner's dependents follow).
+    pub async fn delete(&self, path: &str) -> Result<Write> {
+        let opts = serde_json::json!({"kind": "DeleteOptions", "apiVersion": "v1",
+                                      "propagationPolicy": "Background"});
+        self.write(reqwest::Method::DELETE, path, Some(&opts)).await
     }
 }
 

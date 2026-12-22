@@ -19,6 +19,7 @@ resources:
   - oauth2-proxy.yaml
   - httproute.yaml
   - network-policies.yaml
+  - ../spark
 images:
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
     digest: sha256:34157c4af8525e4ab907c401ea7d02cea0c6b2c6de43dd6cc3854d26895ef60d
