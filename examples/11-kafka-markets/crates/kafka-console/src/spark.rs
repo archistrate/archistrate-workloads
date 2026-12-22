@@ -1,6 +1,8 @@
 //! The Spark bars stream (K.5a, DESIGN §5.1, §7.3): the Lab's Start creates the
 //! `SparkApplication` from the `spark-bars` spec, Stop deletes it (D55), and the
 //! panel shows the operator's state, the driver pod and the driver's own progress.
+//! At most `max_concurrent` applications run at once, the reconcile runs of
+//! `reconcile.rs` included (memory, DESIGN §8).
 //!
 //! Spark's Kafka source keeps its offsets in the checkpoint, not in a group, so
 //! Kafka shows no lag for it. The job serves its streaming progress on the driver
@@ -29,9 +31,11 @@ use crate::lab::Confirmation;
 pub const COMPONENT: &str = "spark-bars";
 /// The generation of the spec a running application was started from.
 pub const GENERATION_ANNOTATION: &str = "ex11.lab/generation";
-const STARTED_BY_ANNOTATION: &str = "ex11.lab/started-by";
+pub const STARTED_BY_ANNOTATION: &str = "ex11.lab/started-by";
 const SPEC_ANNOTATION: &str = "ex11.lab/spec";
 const EXAMPLE_LABEL: &str = "examples.platform.archistrate.dev/name";
+const EXAMPLE: &str = "11-kafka-markets";
+const JOBS_DIR: &str = "/opt/ex11/jobs";
 
 /// Where and how the bars stream runs (environment of the console's Deployment).
 pub struct Spark {
@@ -40,15 +44,21 @@ pub struct Spark {
     pub image: String,
     pub jobs_configmap: String,
     pub checkpoints: String,
+    /// The bucket as Spark addresses it, `s3a://<bucket>` (`raw/`, `reports/`).
+    pub lake: String,
     pub kafka_bootstrap: String,
     pub progress_port: u16,
+    /// Applications running at once (`spark.max_concurrent`, DESIGN §6).
+    pub max_concurrent: usize,
+    /// One start at a time: the limit is checked and the application created under it.
+    pub starting: tokio::sync::Mutex<()>,
     /// Plain HTTP to the driver, short timeouts.
     pub http: reqwest::Client,
     pub polaris: Polaris,
 }
 
 impl Spark {
-    fn path(&self) -> String {
+    pub fn path(&self) -> String {
         format!(
             "/apis/spark.apache.org/v1/namespaces/{}/sparkapplications",
             self.namespace
@@ -78,26 +88,66 @@ pub fn driver_args(k: &SparkBarsKnobs) -> Vec<String> {
         k.starting_offsets.as_str().into(),
         "--checkpoint".into(),
         k.checkpoint.clone(),
+        "--spread".into(),
+        if k.spread { "on" } else { "off" }.into(),
+        "--quote-lookback-s".into(),
+        k.quote_lookback_s.to_string(),
     ]
 }
 
-/// The `SparkApplication` for `knobs`, started at `generation` by `user`.
-///
-/// One driver and one executor of 1g each (≈ 1.4 GiB per pod with PySpark's 0.4
-/// overhead factor; DESIGN §7.3, §8). Secrets come from Secret `kafka-client-spark`
-/// by reference, never into the CR. `restartPolicy: Always`: a killed driver comes
-/// back and resumes from the S3 checkpoints.
+/// The bars stream's `SparkApplication` for `knobs`, started at `generation` by
+/// `user`. `restartPolicy: Always`: a killed driver comes back and resumes from
+/// the S3 checkpoints.
 pub fn application(
     cfg: &Spark,
     knobs: &SparkBarsKnobs,
     generation: Option<u64>,
     user: &str,
 ) -> Value {
-    let jobs = "/opt/ex11/jobs";
+    let spec_json = serde_json::to_string(knobs).unwrap_or_default();
+    let mut annotations = json!({STARTED_BY_ANNOTATION: user, SPEC_ANNOTATION: spec_json});
+    if let Some(g) = generation {
+        annotations[GENERATION_ANNOTATION] = g.to_string().into();
+    }
+    spark_application(
+        cfg,
+        &Job {
+            name: &cfg.app,
+            file: "bars_stream.py",
+            args: driver_args(knobs),
+            annotations,
+            restart: json!({
+                "restartPolicy": "Always",
+                "maxRestartAttempts": 20,
+                "restartBackoffMillis": 15000,
+                "restartCounterResetMillis": 600000,
+            }),
+            ttl_ms: None,
+        },
+    )
+}
+
+/// What differs between the example's Spark applications.
+pub struct Job<'a> {
+    pub name: &'a str,
+    /// The script in the jobs ConfigMap.
+    pub file: &'a str,
+    pub args: Vec<String>,
+    pub annotations: Value,
+    pub restart: Value,
+    /// The operator deletes the finished application after this long.
+    pub ttl_ms: Option<u64>,
+}
+
+/// A `SparkApplication` on the platform image: one driver and one executor of 1g
+/// each (≈ 1.4 GiB per pod with PySpark's 0.4 overhead factor; DESIGN §7.3, §8).
+/// Secrets come from Secret `kafka-client-spark` by reference, never into the CR.
+pub fn spark_application(cfg: &Spark, job: &Job) -> Value {
+    let jobs = JOBS_DIR;
     let pod_labels = |role: &str| {
         json!({
-            EXAMPLE_LABEL: "11-kafka-markets",
-            "app.kubernetes.io/name": cfg.app,
+            EXAMPLE_LABEL: EXAMPLE,
+            "app.kubernetes.io/name": job.name,
             "app.kubernetes.io/part-of": "ex-11-kafka-markets",
             "ex11.lab/spark": "true",
             "ex11.lab/spark-role": role,
@@ -130,11 +180,12 @@ pub fn application(
         {"name": "POLARIS_CREDENTIAL", "value": "$(KAFKA_SASL_USERNAME):$(KAFKA_SASL_PASSWORD)"},
         {"name": "SPARK_SUBMIT_OPTS", "value": "-Dspark.sql.catalog.lakehouse.credential=$(POLARIS_CREDENTIAL)"},
         {"name": "EX11_CHECKPOINTS", "value": cfg.checkpoints},
+        {"name": "EX11_LAKE", "value": cfg.lake},
         {"name": "EX11_PROGRESS_PORT", "value": cfg.progress_port.to_string()},
         java_trust,
     ]);
     let conf = str_map(&[
-        ("spark.app.name", cfg.app.clone()),
+        ("spark.app.name", job.name.to_owned()),
         ("spark.kubernetes.container.image", cfg.image.clone()),
         (
             "spark.kubernetes.container.image.pullPolicy",
@@ -160,12 +211,15 @@ pub fn application(
         ("spark.kubernetes.driver.request.cores", "200m".into()),
         ("spark.kubernetes.driver.limit.cores", "1".into()),
         ("spark.driver.memory", "1g".into()),
-        ("spark.executor.cores", "1".into()),
+        // Two task slots: three queries share the executor (K.5b).
+        ("spark.executor.cores", "2".into()),
         ("spark.kubernetes.executor.request.cores", "250m".into()),
-        ("spark.kubernetes.executor.limit.cores", "1".into()),
+        ("spark.kubernetes.executor.limit.cores", "2".into()),
         ("spark.executor.memory", "1g".into()),
         ("spark.executor.instances", "1".into()),
         ("spark.dynamicAllocation.enabled", "false".into()),
+        // bars_stream.py gives each query its own pool.
+        ("spark.scheduler.mode", "FAIR".into()),
         // Stateful operators keep this many state stores; it is fixed in the checkpoint.
         ("spark.sql.shuffle.partitions", "6".into()),
         ("spark.sql.session.timeZone", "UTC".into()),
@@ -235,41 +289,35 @@ pub fn application(
         ("spark.hadoop.fs.s3a.endpoint.region", "us-east-1".into()),
         ("spark.hadoop.fs.s3a.path.style.access", "true".into()),
     ]);
-    let spec_json = serde_json::to_string(knobs).unwrap_or_default();
-    let mut annotations = json!({STARTED_BY_ANNOTATION: user, SPEC_ANNOTATION: spec_json});
-    if let Some(g) = generation {
-        annotations[GENERATION_ANNOTATION] = g.to_string().into();
+    let mut tolerations = json!({
+        "restartConfig": job.restart,
+        "applicationTimeoutConfig": {
+            "driverStartTimeoutMillis": 600000,
+            "executorStartTimeoutMillis": 600000,
+        },
+        "resourceRetainPolicy": "Never",
+    });
+    if let Some(ttl) = job.ttl_ms {
+        tolerations["ttlAfterStopMillis"] = ttl.into();
     }
     json!({
         "apiVersion": "spark.apache.org/v1",
         "kind": "SparkApplication",
         "metadata": {
-            "name": cfg.app,
+            "name": job.name,
             "namespace": cfg.namespace,
             "labels": {
-                EXAMPLE_LABEL: "11-kafka-markets",
-                "app.kubernetes.io/name": cfg.app,
+                EXAMPLE_LABEL: EXAMPLE,
+                "app.kubernetes.io/name": job.name,
                 "app.kubernetes.io/managed-by": "kafka-console",
             },
-            "annotations": annotations,
+            "annotations": job.annotations,
         },
         "spec": {
-            "pyFiles": format!("local://{jobs}/bars_stream.py"),
-            "driverArgs": driver_args(knobs),
+            "pyFiles": format!("local://{jobs}/{}", job.file),
+            "driverArgs": job.args,
             "runtimeVersions": {"sparkVersion": "4.0.4", "scalaVersion": "2.13", "jdkVersion": "21"},
-            "applicationTolerations": {
-                "restartConfig": {
-                    "restartPolicy": "Always",
-                    "maxRestartAttempts": 20,
-                    "restartBackoffMillis": 15000,
-                    "restartCounterResetMillis": 600000,
-                },
-                "applicationTimeoutConfig": {
-                    "driverStartTimeoutMillis": 600000,
-                    "executorStartTimeoutMillis": 600000,
-                },
-                "resourceRetainPolicy": "Never",
-            },
+            "applicationTolerations": tolerations,
             "sparkConf": conf,
             "driverSpec": {"podTemplateSpec": {
                 "metadata": {"labels": pod_labels("driver")},
@@ -300,6 +348,67 @@ pub fn application(
             }},
         },
     })
+}
+
+// ---------------------------------------------------------------- the limit
+
+/// The example's applications, any job.
+pub async fn applications(s: &AppState) -> Result<Vec<Value>, ApiError> {
+    s.kube
+        .list(&format!(
+            "{}?labelSelector={}%3D{EXAMPLE}",
+            s.spark.path(),
+            EXAMPLE_LABEL.replace('/', "%2F")
+        ))
+        .await
+        .map_err(ApiError::Upstream)
+}
+
+/// The operator has released the application's pods: it holds no memory any more.
+pub fn is_over(app: &Value) -> bool {
+    matches!(
+        app.pointer("/status/currentState/currentStateSummary")
+            .and_then(Value::as_str),
+        Some("ResourceReleased" | "TerminatedWithoutReleaseResources")
+    )
+}
+
+/// The names of the applications that still hold (or will get) pods.
+pub fn active(apps: &[Value]) -> Vec<String> {
+    apps.iter()
+        .filter(|a| !is_over(a))
+        .filter_map(|a| a.pointer("/metadata/name")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// 409 when `max` applications are active, naming them.
+fn admit(active: &[String], max: usize) -> Result<(), ApiError> {
+    if active.len() < max {
+        return Ok(());
+    }
+    Err(ApiError::Conflict(format!(
+        "{} already running: at most {max} Spark application{} at once (spark.max_concurrent, memory)",
+        active.join(", "),
+        if max == 1 { "" } else { "s" }
+    )))
+}
+
+/// Create an application, within the limit.
+pub async fn submit(s: &AppState, app: &Value) -> Result<(), ApiError> {
+    let _one = s.spark.starting.lock().await;
+    admit(&active(&applications(s).await?), s.spark.max_concurrent)?;
+    match s
+        .kube
+        .create(&s.spark.path(), app)
+        .await
+        .map_err(ApiError::Upstream)?
+    {
+        Write::Done => Ok(()),
+        Write::Conflict(m) => Err(ApiError::Conflict(format!("already running: {m}"))),
+        Write::NotFound => Err(ApiError::Unavailable(
+            "the SparkApplication API isn't served (is the Spark operator installed?)".into(),
+        )),
+    }
 }
 
 // ---------------------------------------------------------------- status
@@ -426,13 +535,22 @@ pub async fn status(s: &AppState, spec_generation: Option<u64>) -> Value {
 
 /// `GET /api/lab/spark-bars/table`: the driver's check of the Iceberg table.
 pub async fn table(_: Viewer, State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
-    let d = driver(&s)
+    driver_check(&s, "/table").await
+}
+
+/// `GET /api/lab/spark-bars/spreads`: the driver's check of the spreads (K.5b).
+pub async fn spreads(_: Viewer, State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
+    driver_check(&s, "/spreads").await
+}
+
+async fn driver_check(s: &AppState, path: &str) -> Result<Json<Value>, ApiError> {
+    let d = driver(s)
         .await?
         .ok_or_else(|| ApiError::Unavailable("the Spark bars stream isn't running".into()))?;
     let ip = d["ip"]
         .as_str()
         .ok_or_else(|| ApiError::Unavailable("the Spark driver has no IP yet".into()))?;
-    Ok(Json(driver_get(&s, ip, "/table").await?))
+    Ok(Json(driver_get(s, ip, path).await?))
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -453,24 +571,7 @@ async fn create(s: &AppState, user: &str) -> Result<Done, ApiError> {
         .apply(&spec)
         .map_err(ApiError::BadRequest)?;
     let app = application(&s.spark, &knobs, generation, user);
-    match s
-        .kube
-        .create(&s.spark.path(), &app)
-        .await
-        .map_err(ApiError::Upstream)?
-    {
-        Write::Done => {}
-        Write::Conflict(m) => {
-            return Err(ApiError::Conflict(format!(
-                "the bars stream is already running (stop or restart it): {m}"
-            )));
-        }
-        Write::NotFound => {
-            return Err(ApiError::Unavailable(
-                "the SparkApplication API isn't served (is the Spark operator installed?)".into(),
-            ));
-        }
-    }
+    submit(s, &app).await?;
     crate::lab::mark(
         s,
         user,
@@ -795,11 +896,11 @@ pub async fn iceberg(_: Viewer, State(s): State<Shared>) -> Result<Json<Value>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ex11_common::control::StartingOffsets;
 
-    fn cfg() -> Spark {
+    pub(crate) fn cfg() -> Spark {
         let http = reqwest::Client::new();
         Spark {
             namespace: "ex-11-kafka-markets".into(),
@@ -807,6 +908,9 @@ mod tests {
             image: "ghcr.io/archistrate/images/spark:4.0.4-1".into(),
             jobs_configmap: "ex11-spark-jobs".into(),
             checkpoints: "s3a://ex-11-kafka-markets/checkpoints".into(),
+            lake: "s3a://ex-11-kafka-markets".into(),
+            max_concurrent: 1,
+            starting: tokio::sync::Mutex::new(()),
             kafka_bootstrap: "kafka-kafka-bootstrap.kafka.svc.cluster.local:9096".into(),
             progress_port: 8090,
             http: http.clone(),
@@ -851,6 +955,7 @@ mod tests {
                 max_offsets_per_trigger: Some(500),
                 starting_offsets: Some(StartingOffsets::Latest),
                 checkpoint: Some("r2".into()),
+                spread: Some(false),
                 ..Default::default()
             })
             .unwrap();
@@ -873,7 +978,11 @@ mod tests {
                 "--starting-offsets",
                 "latest",
                 "--checkpoint",
-                "r2"
+                "r2",
+                "--spread",
+                "off",
+                "--quote-lookback-s",
+                "120"
             ]
         );
         assert_eq!(app["metadata"]["annotations"][GENERATION_ANNOTATION], "7");
@@ -891,6 +1000,32 @@ mod tests {
             "the client secret is referenced, never copied"
         );
         assert!(text.contains("kafka-client-spark"));
+    }
+
+    #[test]
+    fn a_start_beyond_the_limit_names_what_runs() {
+        let app = |name: &str, state: Option<&str>| {
+            json!({"metadata": {"name": name},
+                   "status": {"currentState": {"currentStateSummary": state}}})
+        };
+        // A finished run keeps its CR for an hour, but no pods.
+        let done = [
+            app("ex11-reconcile-1", Some("ResourceReleased")),
+            app(
+                "ex11-reconcile-2",
+                Some("TerminatedWithoutReleaseResources"),
+            ),
+        ];
+        assert!(admit(&active(&done), 1).is_ok());
+        // Not yet seen by the operator, restarting, or succeeded with its pods still there.
+        for state in [None, Some("ScheduledToRestart"), Some("Succeeded")] {
+            let apps = [done[0].clone(), app("ex11-bars-stream", state)];
+            let Err(ApiError::Conflict(m)) = admit(&active(&apps), 1) else {
+                panic!("{state:?} must count");
+            };
+            assert!(m.starts_with("ex11-bars-stream already running"), "{m}");
+            assert!(admit(&active(&apps), 2).is_ok());
+        }
     }
 
     #[test]

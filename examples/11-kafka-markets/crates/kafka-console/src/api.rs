@@ -51,6 +51,8 @@ pub struct AppState {
     pub lake: crate::lake::Lake,
     /// The Spark bars stream and the Iceberg view (K.5a).
     pub spark: crate::spark::Spark,
+    /// The reconcile runs' reports read so far (K.5b).
+    pub reports: crate::reconcile::Reports,
 }
 
 pub type Shared = Arc<AppState>;

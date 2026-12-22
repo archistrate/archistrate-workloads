@@ -30,6 +30,7 @@ mod kube;
 mod lab;
 mod lake;
 mod prom;
+mod reconcile;
 mod spark;
 
 use std::sync::Arc;
@@ -105,6 +106,14 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|| "http://market-auditor:8080".into()),
         http: http.clone(),
     };
+    let max_concurrent = match var("CONSOLE_SPARK_MAX_CONCURRENT") {
+        Some(v) => v.parse().context("CONSOLE_SPARK_MAX_CONCURRENT")?,
+        None => 1,
+    };
+    anyhow::ensure!(
+        max_concurrent >= 1,
+        "CONSOLE_SPARK_MAX_CONCURRENT must be at least 1"
+    );
     let spark = spark::Spark {
         namespace: var("CONSOLE_NAMESPACE")
             .or_else(kube::Kube::namespace)
@@ -115,6 +124,9 @@ async fn main() -> Result<()> {
         jobs_configmap: var("CONSOLE_SPARK_JOBS").unwrap_or_else(|| "ex11-spark-jobs".into()),
         checkpoints: var("CONSOLE_SPARK_CHECKPOINTS")
             .unwrap_or_else(|| format!("s3a://{}/checkpoints", lake.bucket)),
+        lake: format!("s3a://{}", lake.bucket),
+        max_concurrent,
+        starting: tokio::sync::Mutex::new(()),
         kafka_bootstrap: var("CONSOLE_SPARK_KAFKA_BOOTSTRAP")
             .unwrap_or_else(|| "kafka-kafka-bootstrap.kafka.svc.cluster.local:9096".into()),
         progress_port: 8090,
@@ -156,6 +168,7 @@ async fn main() -> Result<()> {
         lab: Arc::new(lab::Lab::new()?),
         lake,
         spark,
+        reports: reconcile::Reports::default(),
     });
     lab::spawn_reader(state.lab.clone(), kafka_env.clone());
     tracing::info!(
@@ -222,6 +235,12 @@ async fn main() -> Result<()> {
         .route("/lab/spark-bars/stop", post(spark::stop))
         .route("/lab/spark-bars/restart", post(spark::restart))
         .route("/lab/spark-bars/table", get(spark::table))
+        .route("/lab/spark-bars/spreads", get(spark::spreads))
+        .route(
+            "/lab/spark-reconcile",
+            get(reconcile::view).post(reconcile::run),
+        )
+        .route("/lab/spark-reconcile/{run_id}", delete(reconcile::cancel))
         .route("/lab/{component}", patch(lab::update).delete(lab::reset))
         .route("/lab/{component}/presets/{preset}", post(lab::preset))
         .route(

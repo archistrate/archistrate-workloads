@@ -5,7 +5,7 @@
 // not from consumer-group lag.
 import type { ReactNode } from "react";
 import { useState } from "react";
-import type { BarsTableCheck, LabComponent, SparkQuery, SparkStatus } from "./api.ts";
+import type { BarsTableCheck, LabComponent, SparkQuery, SparkStatus, SpreadsCheck } from "./api.ts";
 import { get, send } from "./api.ts";
 import { Outcome, useAction, useIsAdmin } from "./admin.tsx";
 import { Badge } from "./components.tsx";
@@ -124,6 +124,45 @@ function TableCheck() {
   );
 }
 
+function SpreadCheck() {
+  const [check, setCheck] = useState<SpreadsCheck | null>(null);
+  const a = useAction();
+  return (
+    <div>
+      <button
+        type="button"
+        disabled={a.busy}
+        onClick={() =>
+          void a.run(async () => {
+            const c = await get<SpreadsCheck>("/lab/spark-bars/spreads");
+            setCheck(c);
+            return `Checked ${c.table}.`;
+          })
+        }
+      >
+        Check the spreads
+      </button>{" "}
+      <span className="muted small">each trade with its security's latest quote at or before it (Iceberg trade_spreads)</span>
+      <Outcome result={a.result?.kind === "error" ? a.result : null} />
+      {check && (
+        <p>
+          <span className="mono">{check.table}</span>, checkpoint <span className="mono">{check.checkpoint}</span>:{" "}
+          {num(check.trades)} trades, {num(check.with_quote)} with a quote ({num(check.without_quote)} without one in the
+          lookback), median effective spread {num(check.median_effective_spread_bps, 1)} bps, oldest quote{" "}
+          {num((check.max_quote_age_ms ?? 0) / 1000, 1)} s.{" "}
+          {check.duplicates + check.quote_after_trade > 0 && (
+            <Badge kind="bad">
+              {num(check.duplicates)} duplicates, {num(check.quote_after_trade)} quotes after their trade
+            </Badge>
+          )}{" "}
+          Up to {check.compared_until ?? "–"}: {num(check.compared_trades)} trades here, {num(check.trades_in_bars)} in the bars
+          (equal without late trades).
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function SparkPanel({ c, onDone }: { c: LabComponent; onDone: () => void }) {
   const admin = useIsAdmin();
   const a = useAction();
@@ -160,6 +199,9 @@ export function SparkPanel({ c, onDone }: { c: LabComponent; onDone: () => void 
       {sp?.error && <div className="error">{sp.error}</div>}
       {sp?.state_message && <div className="muted small">{sp.state_message}</div>}
       {sp?.progress?.error && <div className="muted small">Progress: {sp.progress.error}</div>}
+      {sp?.progress?.ledger_error && (
+        <div className="error">The reconciliation ledger isn't written: {sp.progress.ledger_error}</div>
+      )}
       {sp?.started_spec && <p className="muted small">Running with {show(sp.started_spec)}.</p>}
       {admin && (
         <div className="toolbar">
@@ -215,6 +257,7 @@ export function SparkPanel({ c, onDone }: { c: LabComponent; onDone: () => void 
         <a href="#/lake">Lake</a> page (Iceberg) and on topic <span className="mono">ex11.markets.bars.1m.v1</span>.
       </p>
       {sp?.running && <TableCheck />}
+      {sp?.running && sp.started_spec?.spread !== false && <SpreadCheck />}
     </div>
   );
 }

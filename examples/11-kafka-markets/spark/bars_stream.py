@@ -1,6 +1,7 @@
-"""ex11 bars stream (Step K.5a, DESIGN §7.3): Kafka trades -> 1-minute bars.
+"""ex11 bars stream (Steps K.5a and K.5b, DESIGN §7.3): Kafka trades -> 1-minute bars, and
+trades joined with quotes -> the effective spread.
 
-Two queries in one application, each with its own S3 checkpoint:
+Three queries in one application, each with its own S3 checkpoint:
 
   bars_1m     Kafka ex11.markets.trades.v1 -> from_json (DECIMAL(18,4) prices)
               -> watermark on event_time (simulated time) -> dropDuplicatesWithinWatermark(event_id)
@@ -10,6 +11,13 @@ Two queries in one application, each with its own S3 checkpoint:
               each snapshot's summary and skips an epoch it already committed.
   bars_kafka  the Iceberg table, read incrementally -> ex11.markets.bars.1m.v1 (key
               security_id, CloudEvents headers). At-least-once: Iceberg is the source of truth.
+  spread      trades as-of quotes: each trade with its security's latest quote at or before it,
+              at most --quote-lookback-s older (nulls if none), over sliding windows
+              -> Iceberg lakehouse.ex11_markets.trade_spreads. Off with --spread off.
+
+Every micro-batch of bars_1m is also recorded in a ledger next to the checkpoints (offsets,
+watermark, rows dropped by the watermark): reconcile.py explains a difference with it, after
+this driver and its totals are gone.
 
 Spark's Kafka source keeps its offsets in the checkpoint and never commits them to a
 group, so Kafka shows no lag for it. The driver serves its own progress instead (port
@@ -19,6 +27,7 @@ EX11_PROGRESS_PORT, read by the console's BFF):
                   rows, rows dropped by the watermark, the largest batch), recent batches
   GET /table      the Iceberg table: rows, distinct (security_id, window_start) keys and so
                   duplicates, per simulated date the minutes without a bar, recent snapshots
+  GET /spreads    this checkpoint's spreads, against the trades in its bars
 
 Environment (the console's SparkApplication sets it; secrets come from Secret
 kafka-client-spark, never from the CR):
@@ -30,6 +39,7 @@ kafka-client-spark, never from the CR):
 Usage:
   bars_stream.py [--max-offsets-per-trigger 20000] [--trigger-s 10] [--watermark-s 120]
                  [--starting-offsets earliest|latest] [--checkpoint main]
+                 [--spread on|off] [--quote-lookback-s 120]
 """
 import argparse
 import json
@@ -42,9 +52,11 @@ from pyspark.sql import SparkSession, functions as F, types as T
 from pyspark.sql.streaming import StreamingQueryListener
 
 TRADES = "ex11.markets.trades.v1"
+QUOTES = "ex11.markets.quotes.v1"
 BARS_TOPIC = "ex11.markets.bars.1m.v1"
 NAMESPACE = "lakehouse.ex11_markets"
 TABLE = f"{NAMESPACE}.bars_1m"
+SPREADS = f"{NAMESPACE}.trade_spreads"
 PRODUCER_ID = "spark-bars"
 TIME_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'"
 
@@ -58,12 +70,29 @@ TRADE_SCHEMA = T.StructType([
     T.StructField("ticker", T.StringType()),
     T.StructField("price", T.DecimalType(18, 4)),
     T.StructField("size", T.LongType()),
+    T.StructField("side", T.StringType()),
 ])
 
+QUOTE_SCHEMA = T.StructType([
+    T.StructField("seq", T.LongType()),
+    T.StructField("event_time", T.StringType()),
+    T.StructField("security_id", T.StringType()),
+    T.StructField("bid_px", T.DecimalType(18, 4)),
+    T.StructField("ask_px", T.DecimalType(18, 4)),
+])
+
+# `checkpoint` names the checkpoint a bar was written with: a restart without its checkpoint
+# writes the same minutes again (R2), and a reconciliation compares one run of the stream.
 TABLE_DDL = (
     "security_id STRING, ticker STRING, sim_date DATE, window_start TIMESTAMP, window_end TIMESTAMP, "
     "open DECIMAL(18,4), high DECIMAL(18,4), low DECIMAL(18,4), close DECIMAL(18,4), "
-    "volume BIGINT, vwap DOUBLE, trade_count BIGINT, computed_at TIMESTAMP"
+    "volume BIGINT, vwap DOUBLE, trade_count BIGINT, computed_at TIMESTAMP, checkpoint STRING"
+)
+
+SPREADS_DDL = (
+    "event_id STRING, security_id STRING, ticker STRING, sim_date DATE, trade_ts TIMESTAMP, side STRING, "
+    "price DECIMAL(18,4), size BIGINT, bid DECIMAL(18,4), ask DECIMAL(18,4), quote_ts TIMESTAMP, "
+    "quote_age_ms BIGINT, effective_spread DECIMAL(18,4), effective_spread_bps DOUBLE, checkpoint STRING"
 )
 
 
@@ -96,16 +125,26 @@ def parse_trades(raw):
                    & F.col("seq").isNotNull() & (F.col("price") > 0) & (F.col("size") >= 1)))
 
 
-def bars(trades, watermark_s):
-    """Valid trades -> 1-minute bars (append mode: a window is final once the watermark passes it).
+def parse_quotes(raw):
+    """Kafka records -> valid quotes (a poison record parses to nulls and is dropped)."""
+    q = F.from_json(F.col("value").cast("string"), QUOTE_SCHEMA).alias("q")
+    return (raw.select(q)
+            .select(F.col("q.security_id").alias("quote_security_id"),
+                    F.to_timestamp("q.event_time", TIME_FORMAT).alias("quote_ts"),
+                    F.col("q.seq").alias("quote_seq"),
+                    F.col("q.bid_px").alias("bid"), F.col("q.ask_px").alias("ask"))
+            .where(F.col("quote_security_id").isNotNull() & F.col("quote_ts").isNotNull()
+                   & F.col("quote_seq").isNotNull() & (F.col("bid") > 0) & (F.col("ask") > 0)))
+
+
+def aggregate(trades):
+    """De-duplicated trades -> 1-minute bars: one definition for the stream and the batch job.
 
     open/close are the first/last trade by (event_time, seq); VWAP is exact in DECIMAL and
     rounded once, to a double.
     """
     order = F.struct("event_ts", "seq")
     return (trades
-            .withWatermark("event_ts", f"{watermark_s} seconds")
-            .dropDuplicatesWithinWatermark(["event_id"])
             .groupBy(F.window("event_ts", "1 minute"), "sim_date", "security_id")
             .agg(F.max("ticker").alias("ticker"),
                  F.min_by("price", order).alias("open"),
@@ -122,6 +161,51 @@ def bars(trades, watermark_s):
                     (F.col("notional") / F.col("volume")).cast("double").alias("vwap"),
                     "trade_count",
                     F.current_timestamp().alias("computed_at")))
+
+
+def bars(trades, watermark_s):
+    """Valid trades -> bars, append mode: a window is final once the watermark passes it."""
+    return aggregate(trades
+                     .withWatermark("event_ts", f"{watermark_s} seconds")
+                     .dropDuplicatesWithinWatermark(["event_id"]))
+
+
+def spreads(trades, quotes, watermark_s, lookback_s):
+    """Each trade with the latest quote at or before it, at most lookback_s older (nulls if none).
+
+    An as-of join over sliding windows: per security, a window holds one minute of trades and
+    the quotes of that minute and the lookback_s before it. The watermark closes it once, so
+    each trade gets one row, and a replayed trade or quote changes nothing (sets).
+
+    Every event goes to 1 + lookback_s / 60 windows, whatever the rate. A stream-stream
+    interval join followed by max_by gives the same rows but reads its state once per
+    (trade, quote) pair: 38-78 s instead of 6-12 s per 20,000 trades near the open (DESIGN
+    §7.3). transformWithState would keep one quote per security, but its Python API needs
+    pandas and pyarrow, which the platform image doesn't have.
+    """
+    delay = f"{watermark_s} seconds"
+    trade = F.struct("event_ts", "event_id", "ticker", "sim_date", "side", "price", "size")
+    quote = F.struct("quote_ts", "quote_seq", "bid", "ask")
+    # A watermark per topic: the query's is the lower one, so neither topic makes the other late.
+    t = trades.withWatermark("event_ts", delay).select("event_ts", "security_id", trade.alias("t"))
+    q = quotes.withWatermark("quote_ts", delay).select(
+        F.col("quote_ts").alias("event_ts"), F.col("quote_security_id").alias("security_id"), quote.alias("q"))
+    latest = F.expr("array_max(filter(quotes, x -> x.quote_ts <= t.event_ts "
+                    f"AND x.quote_ts >= t.event_ts - INTERVAL {int(lookback_s)} SECONDS))")
+    # Exact in DECIMAL: 2 * |price - (bid + ask) / 2|.
+    effective = F.abs(2 * F.col("price") - F.col("q.bid") - F.col("q.ask")).cast("decimal(18,4)")
+    mid = (F.col("q.bid") + F.col("q.ask")) / 2
+    return (t.unionByName(q, allowMissingColumns=True)
+            .groupBy(F.window("event_ts", f"{60 + int(lookback_s)} seconds", "60 seconds"), "security_id")
+            .agg(F.collect_set("t").alias("trades"), F.collect_set("q").alias("quotes"))
+            .select("security_id", "quotes", F.explode(
+                F.expr("filter(trades, x -> x.event_ts >= window.end - INTERVAL 60 SECONDS)")).alias("t"))
+            .select("security_id", "t.*", latest.alias("q"))
+            .select("event_id", "security_id", "ticker", "sim_date", F.col("event_ts").alias("trade_ts"), "side",
+                    "price", "size", "q.bid", "q.ask", "q.quote_ts",
+                    F.expr("(unix_micros(event_ts) - unix_micros(q.quote_ts)) DIV 1000").alias("quote_age_ms"),
+                    effective.alias("effective_spread"),
+                    (effective / mid * 10000).cast("double").alias("effective_spread_bps")))
 
 
 def bar_records(table_rows):
@@ -166,14 +250,86 @@ def _stateful(progress):
     }
 
 
+def ledger_root(checkpoints, checkpoint):
+    return f"{checkpoints}/ledger/bars_1m/{checkpoint}"
+
+
+def ledger_entry(p, topic=TRADES):
+    """A micro-batch for the ledger. Offsets are [start, end) per partition.
+
+    The first batch has no start: Spark keeps a query's first offsets in its checkpoint only
+    (sources/0/0, which reconcile.py reads).
+    """
+    source = p["sources"][0]
+    return {
+        "batch_id": p["batchId"],
+        "query_id": p["id"],
+        "run_id": p["runId"],
+        "timestamp": p["timestamp"],
+        "input_rows": p["numInputRows"],
+        "rows_dropped_by_watermark": _stateful(p)["rows_dropped_by_watermark"],
+        "watermark": (p.get("eventTime") or {}).get("watermark"),
+        "start_offsets": (source.get("startOffset") or {}).get(topic),
+        "end_offsets": (source.get("endOffset") or {}).get(topic),
+    }
+
+
+class Ledger:
+    """The bars query's micro-batches, kept on S3 per checkpoint name.
+
+    Spark's counters restart at 0 with every driver and its checkpoint keeps the last 100
+    batches, so neither can explain a day. JSON lines, CHUNK batches per object, each
+    rewritten as its batches complete (S3 has no append). A batch that runs again after a
+    crash has the same id, offsets and watermark, and replaces its own line. A driver that
+    dies between a batch's commit and its progress event leaves a hole in the ids, which
+    reconcile.py reports.
+    """
+
+    CHUNK = 100
+
+    def __init__(self, spark, root):
+        self.jvm = spark._jvm
+        self.conf = spark._jsc.hadoopConfiguration()
+        self.root = root.rstrip("/")
+        self.chunk = None
+        self.entries = {}
+
+    def _read(self, fs, path):
+        if not fs.exists(path):
+            return {}
+        stream = fs.open(path)
+        try:
+            text = bytes(self.jvm.org.apache.commons.io.IOUtils.toByteArray(stream)).decode()
+        finally:
+            stream.close()
+        return {e["batch_id"]: e for e in map(json.loads, text.splitlines())}
+
+    def record(self, entry):
+        chunk = entry["batch_id"] // self.CHUNK
+        path = self.jvm.org.apache.hadoop.fs.Path(f"{self.root}/{chunk:06d}.json")
+        fs = path.getFileSystem(self.conf)
+        if chunk != self.chunk:
+            self.entries = self._read(fs, path)
+            self.chunk = chunk
+        self.entries[entry["batch_id"]] = entry
+        text = "".join(json.dumps(self.entries[i]) + "\n" for i in sorted(self.entries))
+        out = fs.create(path, True)
+        try:
+            out.write(bytearray(text.encode()))
+        finally:
+            out.close()
+
+
 class Progress(StreamingQueryListener):
     """Every query's progress since this driver started (a restart starts the totals at 0)."""
 
     HISTORY = 60
 
-    def __init__(self):
+    def __init__(self, ledger=None):
         self.lock = threading.Lock()
         self.queries = {}
+        self.ledger = ledger
+        self.ledger_error = None
 
     def _q(self, name):
         return self.queries.setdefault(name, {
@@ -215,6 +371,14 @@ class Progress(StreamingQueryListener):
                 "trigger_ms": q["last"]["trigger_ms"],
                 "rows_dropped_by_watermark": s["rows_dropped_by_watermark"],
             }])[-self.HISTORY:]
+
+        if self.ledger is not None and p.get("name") == "bars_1m":
+            try:
+                self.ledger.record(ledger_entry(p))
+                self.ledger_error = None
+            except Exception as e:  # noqa: BLE001 (a listener must not fail the query)
+                self.ledger_error = f"batch {p.get('batchId')}: {str(e).splitlines()[0][:300]}"
+                print(f"EX11 ledger: {self.ledger_error}", flush=True)
 
     def onQueryIdle(self, event):
         pass
@@ -275,11 +439,50 @@ def table_check(spark, table=TABLE):
     }
 
 
+def spread_check(spark, checkpoint, table=TABLE, spreads_table=SPREADS):
+    """One checkpoint's spreads, and that every trade of the bars has a row.
+
+    Compared up to the last minute both tables have closed. Without late trades the two
+    counts are equal; with them the bars drop every trade behind the watermark, the spread
+    only those of closed minutes.
+    """
+    spark.sql(f"REFRESH TABLE {spreads_table}")
+    rows = spark.table(spreads_table).where(F.col("checkpoint") == checkpoint)
+    bars_rows = spark.table(table).where(F.col("checkpoint") == checkpoint)
+    s = rows.agg(
+        F.count(F.lit(1)).alias("trades"),
+        F.count("bid").alias("with_quote"),
+        F.count_if(F.col("quote_ts") > F.col("trade_ts")).alias("quote_after_trade"),
+        F.max("quote_age_ms").alias("max_quote_age_ms"),
+        F.expr("percentile_approx(effective_spread_bps, 0.5)").alias("median_bps"),
+        F.date_trunc("minute", F.max("trade_ts")).alias("closed")).first()
+    # On its own: next to percentile_approx it would keep one digest per event_id.
+    ids = rows.select(F.count_distinct("event_id")).first()[0]
+    until = [t for t in (s["closed"], bars_rows.agg(F.max("window_end")).first()[0]) if t is not None]
+    until = min(until) if len(until) == 2 else None
+    return {
+        "table": spreads_table,
+        "checkpoint": checkpoint,
+        "trades": s["trades"],
+        "duplicates": s["trades"] - ids,
+        "with_quote": s["with_quote"],
+        "without_quote": s["trades"] - s["with_quote"],
+        "quote_after_trade": s["quote_after_trade"],
+        "max_quote_age_ms": s["max_quote_age_ms"],
+        "median_effective_spread_bps": s["median_bps"],
+        "compared_until": until.strftime("%Y-%m-%dT%H:%M:%S.%fZ") if until else None,
+        "compared_trades": rows.where(F.col("trade_ts") < until).count() if until else 0,
+        "trades_in_bars": bars_rows.where(F.col("window_end") <= until).agg(F.sum("trade_count")).first()[0]
+        if until else 0,
+    }
+
+
 def serve(port, progress, spark, settings):
     """The driver's progress endpoint (HTTP, read by the BFF; NetworkPolicy spark-driver-progress)."""
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     lock = threading.Lock()
-    cache = {"at": 0.0, "body": None}
+    cache = {}
+    checks = {"/table": lambda: table_check(spark), "/spreads": lambda: spread_check(spark, settings["checkpoint"])}
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status, body):
@@ -293,15 +496,18 @@ def serve(port, progress, spark, settings):
         def do_GET(self):  # noqa: N802 (http.server's name)
             if self.path == "/progress":
                 self._send(200, {"app_id": spark.sparkContext.applicationId, "driver_started_at": started,
-                                 "settings": settings, "queries": progress.snapshot()})
-            elif self.path == "/table":
-                # One check at a time, reused for 5 s: each is a Spark job on the shared executor.
+                                 "settings": settings, "ledger_error": progress.ledger_error,
+                                 "queries": progress.snapshot()})
+            elif self.path in checks:
+                # One check at a time, reused for 5 s: each is Spark jobs on the shared executor.
+                spark.sparkContext.setLocalProperty("spark.scheduler.pool", "checks")
                 with lock:
                     try:
-                        if cache["body"] is None or time.monotonic() - cache["at"] > 5:
-                            cache["body"] = table_check(spark)
-                            cache["at"] = time.monotonic()
-                        self._send(200, cache["body"])
+                        at, body = cache.get(self.path, (0.0, None))
+                        if body is None or time.monotonic() - at > 5:
+                            body = checks[self.path]()
+                            cache[self.path] = (time.monotonic(), body)
+                        self._send(200, body)
                     except Exception as e:  # noqa: BLE001 (reported to the caller)
                         self._send(503, {"error": str(e).splitlines()[0][:500]})
             else:
@@ -325,6 +531,8 @@ def main():
     p.add_argument("--watermark-s", type=int, default=120)
     p.add_argument("--starting-offsets", choices=["earliest", "latest"], default="earliest")
     p.add_argument("--checkpoint", default="main")
+    p.add_argument("--spread", choices=["on", "off"], default="on")
+    p.add_argument("--quote-lookback-s", type=int, default=120)
     args = p.parse_args()
     settings = vars(args)
 
@@ -332,37 +540,51 @@ def main():
     trigger = f"{args.trigger_s} seconds"
 
     spark = SparkSession.builder.appName("ex11-bars-stream").getOrCreate()
-    progress = Progress()
+    progress = Progress(Ledger(spark, ledger_root(checkpoints, args.checkpoint)))
     spark.streams.addListener(progress)
     serve(int(os.environ.get("EX11_PROGRESS_PORT", "8090")), progress, spark, settings)
 
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
     # Identity partition on sim_date: transform partitions fail on the streaming write
     # path through the Polaris catalog (platforms/spark README, "Streaming").
-    spark.sql(f"CREATE TABLE IF NOT EXISTS {TABLE} ({TABLE_DDL}) USING iceberg PARTITIONED BY (sim_date) "
-              "TBLPROPERTIES ('write.metadata.delete-after-commit.enabled'='true', "
-              "'write.metadata.previous-versions-max'='50')")
+    for table, ddl in ((TABLE, TABLE_DDL), (SPREADS, SPREADS_DDL)):
+        spark.sql(f"CREATE TABLE IF NOT EXISTS {table} ({ddl}) USING iceberg PARTITIONED BY (sim_date) "
+                  "TBLPROPERTIES ('write.metadata.delete-after-commit.enabled'='true', "
+                  "'write.metadata.previous-versions-max'='50')")
 
     kafka = kafka_options()
-    raw = (spark.readStream.format("kafka")
-           .options(**kafka)
-           .option("subscribe", TRADES)
-           .option("startingOffsets", args.starting_offsets)
-           .option("maxOffsetsPerTrigger", str(args.max_offsets_per_trigger))
-           .option("groupIdPrefix", "ex11.spark")
-           .option("kafka.isolation.level", "read_committed")
-           # Retention and the Lab's DeleteRecords remove offsets a checkpoint may still point at.
-           .option("failOnDataLoss", "false")
-           .load())
-    (bars(parse_trades(raw), args.watermark_s)
-     .writeStream.format("iceberg")
-     .queryName("bars_1m")
-     .outputMode("append")
-     .option("fanout-enabled", "true")
-     .option("checkpointLocation", f"{checkpoints}/bars_1m/{args.checkpoint}")
-     .trigger(processingTime=trigger)
-     .toTable(TABLE))
 
+    def source(topic, max_offsets):
+        return (spark.readStream.format("kafka")
+                .options(**kafka)
+                .option("subscribe", topic)
+                .option("startingOffsets", args.starting_offsets)
+                .option("maxOffsetsPerTrigger", str(max_offsets))
+                .option("groupIdPrefix", "ex11.spark")
+                .option("kafka.isolation.level", "read_committed")
+                # Retention and the Lab's DeleteRecords remove offsets a checkpoint may still point at.
+                .option("failOnDataLoss", "false")
+                .load())
+
+    def pool(name):
+        # A FAIR scheduler pool per query (and one for the checks), so a large batch of one
+        # doesn't hold every task slot. A query keeps the pool of the thread that starts it.
+        spark.sparkContext.setLocalProperty("spark.scheduler.pool", name)
+
+    def to_iceberg(rows, name, table):
+        pool(name)
+        (rows.withColumn("checkpoint", F.lit(args.checkpoint))
+         .writeStream.format("iceberg")
+         .queryName(name)
+         .outputMode("append")
+         .option("fanout-enabled", "true")
+         .option("checkpointLocation", f"{checkpoints}/{name}/{args.checkpoint}")
+         .trigger(processingTime=trigger)
+         .toTable(table))
+
+    to_iceberg(bars(parse_trades(source(TRADES, args.max_offsets_per_trigger)), args.watermark_s), "bars_1m", TABLE)
+
+    pool("bars_kafka")
     (bar_records(spark.readStream.format("iceberg")
                  .option("streaming-skip-delete-snapshots", "true")
                  .option("streaming-skip-overwrite-snapshots", "true")
@@ -375,6 +597,12 @@ def main():
      .option("checkpointLocation", f"{checkpoints}/bars_kafka/{args.checkpoint}")
      .trigger(processingTime=trigger)
      .start())
+
+    if args.spread == "on":
+        # The market has about 3 quotes per trade: the same share of each topic per batch.
+        to_iceberg(spreads(parse_trades(source(TRADES, args.max_offsets_per_trigger)),
+                           parse_quotes(source(QUOTES, 3 * args.max_offsets_per_trigger)),
+                           args.watermark_s, args.quote_lookback_s), "spread", SPREADS)
 
     print(f"EX11 bars stream started: {json.dumps(settings)}", flush=True)
     # A failed query raises here: the driver exits non-zero and the operator restarts the

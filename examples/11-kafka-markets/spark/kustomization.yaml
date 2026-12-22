@@ -9,4 +9,6 @@ generatorOptions:
 configMapGenerator:
   - name: ex11-spark-jobs
     files:
+      - bars_batch.py
       - bars_stream.py
+      - reconcile.py

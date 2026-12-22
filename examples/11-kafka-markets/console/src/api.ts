@@ -429,7 +429,7 @@ export interface SparkStatus {
   state_since?: string | null;
   attempt?: { id?: number; restartCounter?: number; failureRestartCounter?: number } | null;
   driver?: { name: string; phase: string; ip: string | null; created: string; restarts: number } | null;
-  progress?: { error?: string; app_id?: string; driver_started_at?: string; settings?: Record<string, unknown>; queries?: Record<string, SparkQuery> } | null;
+  progress?: { error?: string; app_id?: string; driver_started_at?: string; settings?: Record<string, unknown>; ledger_error?: string | null; queries?: Record<string, SparkQuery> } | null;
 }
 
 // The driver's check of lakehouse.ex11_markets.bars_1m (GET /api/lab/spark-bars/table).
@@ -443,6 +443,90 @@ export interface BarsTableCheck {
   dates: { sim_date: string; rows: number; minutes: number; first: string; last: string; missing_minutes: number }[];
   snapshot_count: number;
   snapshots: { committed_at: string; snapshot_id: string; operation: string; added_records: number | null; total_records: number | null; query_id: string | null; epoch_id: string | null }[];
+}
+
+// The driver's check of the spreads (GET /api/lab/spark-bars/spreads, K.5b).
+export interface SpreadsCheck {
+  table: string;
+  checkpoint: string;
+  trades: number;
+  duplicates: number;
+  with_quote: number;
+  without_quote: number;
+  quote_after_trade: number;
+  max_quote_age_ms: number | null;
+  median_effective_spread_bps: number | null;
+  compared_until: string | null;
+  compared_trades: number;
+  trades_in_bars: number;
+}
+
+// Batch against stream (GET /api/lab/spark-reconcile, K.5b).
+export interface ReconcileBar {
+  open: string;
+  high: string;
+  low: string;
+  close: string;
+  volume: number;
+  vwap: number;
+  trade_count: number;
+}
+
+export interface ReconcileRun {
+  run_id: string;
+  sim_date: string | null;
+  checkpoint: string | null;
+  started_by: string | null;
+  created: string;
+  state: string | null;
+  message: string | null;
+  over: boolean;
+  failed: boolean;
+}
+
+// reports/reconcile/<run_id>.json, written by reconcile.py. An incomplete or
+// failed run has `error` and no comparison.
+export interface ReconcileReport {
+  run_id: string;
+  sim_date: string;
+  checkpoint: string;
+  started_at: string;
+  finished_at: string;
+  verdict: "equal" | "explained" | "unexplained" | "incomplete" | "error";
+  error?: string;
+  scope?: {
+    first_batch: number;
+    last_batch: number;
+    batches: number;
+    last_usable_batch: number;
+    ledger_batches: number;
+    limited_by: string | null;
+    closed_until: string;
+    not_read_before_start: number;
+    not_read_after_end: number;
+  };
+  bars?: { compared: number; batch: number; stream: number; equal: number; explained: number; unexplained: number; duplicates: number };
+  trades?: { batch: number; stream: number; difference: number };
+  dropped?: {
+    dropped_by_watermark: number;
+    in_open_minutes: number;
+    other_dates: number;
+    late_duplicates: number;
+    batches_that_disagree: { batch_id: number; spark_dropped: number; late: number }[];
+  };
+  input?: { not_in_lake: number; batches_with_lost_records: number[] };
+  batch_table?: { table: string; rows: number };
+  samples?: { security_id: string; window_start: string; status: string; batch: ReconcileBar | null; stream: ReconcileBar | null }[];
+}
+
+export interface ReconcileView {
+  active: string[];
+  max_concurrent: number;
+  runs: ReconcileRun[];
+  reports: ReconcileReport[];
+  dates: string[];
+  checkpoints: string[];
+  default_checkpoint: string;
 }
 
 // The example's Iceberg tables in Polaris (GET /api/lake/iceberg, K.5a).

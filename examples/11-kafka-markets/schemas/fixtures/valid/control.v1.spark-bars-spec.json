@@ -9,6 +9,8 @@
     "trigger_s": 5,
     "watermark_s": 60,
     "starting_offsets": "latest",
-    "checkpoint": "r2-latest"
+    "checkpoint": "r2-latest",
+    "spread": false,
+    "quote_lookback_s": 60
   }
 }

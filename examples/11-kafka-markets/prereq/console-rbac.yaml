@@ -5,7 +5,7 @@
 # to the example's objects, so the BFF filters on ex11.* itself.
 # K.5a: in the example namespace, the BFF creates and deletes the Spark bars
 # stream's SparkApplication (the Lab's Start and Stop, D55) and finds its driver
-# pod, whose progress endpoint it reads. RBAC stays out of the `examples` project,
+# pod, whose progress endpoint it reads. K.5b: the reconcile runs' too. RBAC stays out of the `examples` project,
 # so this Role is admin-applied too.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

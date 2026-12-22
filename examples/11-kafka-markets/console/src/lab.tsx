@@ -13,6 +13,7 @@ import { num } from "./format.ts";
 import { useApi } from "./hooks.ts";
 import { href } from "./router.ts";
 import { Brokers, LabConsumers, Runs, TimelinePanel } from "./labpanels.tsx";
+import { ReconcilePanel } from "./reconcile.tsx";
 import { SparkPanel, sparkBadge } from "./spark.tsx";
 
 export interface JsonSchema {
@@ -727,7 +728,7 @@ export function Lab() {
         each change a new <i>generation</i>); components report what they applied to{" "}
         <span className="mono">ex11.lab.state.v1</span>. Both survive pod restarts: everyone re-reads them from the
         start. Every change is in the <a href={href("topics", AUDIT_TOPIC, "messages")}>audit trail</a> and marked on the
-        timeline. The Spark bars stream (K.5a) starts and stops here; the reconcile panel arrives with K.5b.
+        timeline. The Spark bars stream starts and stops here, and a reconcile run compares its bars with a batch job's.
       </p>
       <Status state={lab}>
         {(v) => (
@@ -755,6 +756,7 @@ export function Lab() {
                 ))
               }
             </Status>
+            <ReconcilePanel />
             <TimelinePanel />
             <Brokers />
             <Platform p={v.platform} />
