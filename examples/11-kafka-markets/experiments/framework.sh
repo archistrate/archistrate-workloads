@@ -64,6 +64,7 @@ xp_defer() { # <command> <args...>
 xp_exit() {
   local status=$? i cmd=()
   set +e
+  (( status == 0 || XP_FAILED > 0 )) || printf '%s: stopped before its end (status %s)\n' "$XP_ID" "$status" >&2
   xp_lag_stop
   for (( i = ${#XP_DEFERRED[@]} - 1; i >= 0; i-- )); do
     IFS="$XP_SEP" read -r -a cmd <<<"${XP_DEFERRED[i]}"
@@ -392,7 +393,15 @@ xp_spark_begin() { # <spec json>: nothing of Spark runs; the spec is set (and re
 xp_spark_start() { # <jq predicate to wait for, or true>
   xp_send POST /lab/spark-bars/start '{}' && xp_spark_until 600 "$XP_SPARK_UP and ($1)"
 }
-xp_spark_query() { xp_comp spark-bars '.spark.progress.queries.bars_1m'; }
+xp_spark_query() { # the driver's progress; now and then the console gets no answer from it in time
+  local try q
+  for try in 1 2 3 4 5 6; do
+    q="$(xp_comp spark-bars '.spark.progress.queries.bars_1m')" && { printf '%s\n' "$q"; return 0; }
+    (( try == 6 )) || sleep 5
+  done
+  printf '    spark-bars: no progress for 30 s\n' >&2
+  return 1
+}
 xp_spark_table_until() { # <seconds> <jq predicate>: the driver's check of bars_1m, in $XP_TABLE
   local deadline=$((SECONDS + $1))
   while (( SECONDS < deadline )); do
