@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Run it on a fresh deploy, before any experiment or Spark stream of your own: the
+# Spark checks expect no table yet, and count every bar written twice.
+#
 # Verify example 11-kafka-markets (K.1). Positive: Argo CD owns a running
 # market-sim; offsets advance on every partition of trades and quotes; each
 # security_id sits on one partition, the one Java's partitioner picks
