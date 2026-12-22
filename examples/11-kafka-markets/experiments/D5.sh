@@ -21,7 +21,7 @@ xp_param "Sink" "\`rotate_s\` 20 (record time), one object per batch: \`<partiti
 xp_param "Replays" "two per rotation mode, from 2 minutes of record time ago"
 
 COV='{clean, partitions: [.partitions[] | {partition, last, gaps: (.gaps | length), overlaps: (.overlaps | length), committed}]}'
-xp_market_day 1200
+xp_market_day 900
 xp_step "Let lake-sink rotate every 20 s of record time"
 xp_sink_rotation 20 || ex_die "the open batches didn't close."
 deadline=$((SECONDS + 420))
@@ -60,8 +60,8 @@ for mode in record-time wall-clock; do
     xp_sink_replay "ex11.lake-sink.$XP_SLUG-$mode-$pass" "$prefix" "$from" "$until_offsets" "$([[ "$mode" == wall-clock ]] && echo true || echo false)" \
       || ex_die "the $mode replay $pass didn't catch up."
     xp_value "${mode/-/_}_$pass" "$(xp_lake_objects "$prefix$XP_TRADES/" | jq -c --argjson u "$until_offsets" "$XP_JQ_OVERLAPS"'
-      # Only what both passes had to write: batches that end before the target.
-      map(select(.last < $u[.partition | tostring])) | {objects: length, overlaps: overlaps, names: map(.name)}')"
+      # Only the stretch both passes had to cover: batches that start before the target.
+      map(select(.first < $u[.partition | tostring])) | {objects: length, overlaps: overlaps, names: map(.name)}')"
     xp_step "$mode, pass $pass: $(xp_jq ".${mode/-/_}_$pass | \"\(.objects) objects, \(.overlaps) overlaps\"")"
     # The wall clock has moved on; so has the second pass's rotation.
     sleep 7

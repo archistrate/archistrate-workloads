@@ -7,9 +7,9 @@
 //! closed batch covers `first ..= closing offset − 1`, so offsets without a
 //! record (transaction markers) never look like gaps.
 //!
-//! `--rotate-wall-clock` adds what the design forbids, as experiment D5's
-//! negative control: an age limit that closes a batch at its last record. A
-//! replay then cuts different batches, and the lake gets overlapping objects.
+//! `--rotate-wall-clock` does what the design forbids, as experiment D5's
+//! negative control: instead of the record-time window, an age limit closes a
+//! batch at its last record. A replay then cuts different batches, and the lake gets overlapping objects.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -24,6 +24,8 @@ use crate::rows::{Entity, Origin, Rows, place};
 pub struct Limits {
     pub max_records: u32,
     pub rotate_ms: i64,
+    /// D5's negative control: `rotate_ms` is the batch's age, record times don't matter.
+    pub wall_clock: bool,
 }
 
 /// A record that failed validation, for the topic's DLQ.
@@ -91,7 +93,8 @@ impl Batch {
     /// Whether `r` closes this batch.
     fn closed_by(&self, r: &Record) -> bool {
         r.offset >= self.first + i64::from(self.limits.max_records)
-            || r.timestamp_ms.div_euclid(self.limits.rotate_ms) != self.window
+            || (!self.limits.wall_clock
+                && r.timestamp_ms.div_euclid(self.limits.rotate_ms) != self.window)
     }
 
     fn add(&mut self, r: Record) {
@@ -216,6 +219,7 @@ mod tests {
     const LIMITS: Limits = Limits {
         max_records: 4,
         rotate_ms: 10_000,
+        wall_clock: false,
     };
 
     fn rec(offset: i64, ts: i64) -> Record {
@@ -308,8 +312,13 @@ mod tests {
     fn wall_clock_rotation_cuts_at_the_last_record() {
         let mut b = Batcher::default();
         let t0 = Instant::now();
-        b.push(rec(0, 1), LIMITS, 0, t0);
-        b.push(rec(1, 1), LIMITS, 0, t0);
+        let limits = Limits {
+            wall_clock: true,
+            ..LIMITS
+        };
+        b.push(rec(0, 1), limits, 0, t0);
+        // Hours later in record time, the same batch: a fast replay cuts elsewhere than the live run.
+        assert!(b.push(rec(1, 9_000_000), limits, 0, t0).is_none());
         assert!(b.close_aged(t0).is_empty());
         let aged = b.close_aged(t0 + Duration::from_secs(11));
         assert_eq!(

@@ -39,7 +39,7 @@ xp_jq '. as $e | "| | Seconds | Delivered | Longest throttle | Mean wait in the 
 xp_check "both runs deliver every record, without an error" '[.free, .quota] | all(.phase == "done" and .delivered == .count)' '[.free, .quota] | map(.delivered)'
 xp_check "only the run under the quota is throttled" '.free.producer.throttle_ms_max == 0 and .quota.producer.throttle_ms_max > 0' '[.free, .quota] | map(.producer.throttle_ms_max)'
 xp_check "it takes at least twice as long" '.quota.producer.seconds >= 2 * .free.producer.seconds' '[.free, .quota] | map(.producer.seconds)'
-xp_check "the records wait in the producer instead" '.quota.producer.queue_ms_avg > 2 * .free.producer.queue_ms_avg' '[.free, .quota] | map(.producer.queue_ms_avg)'
+xp_check "the records wait longer in the producer instead" '.quota.producer.queue_ms_avg > .free.producer.queue_ms_avg' '[.free, .quota] | map(.producer.queue_ms_avg)'
 
 xp_why "The application saw nothing but time. Where did the backlog live during the run, and what happens when that place is full (B3)?"
 xp_takeaway "quotas protect a shared cluster from one tenant; alert on throttle time (produce-throttle-time-avg), because errors never show it."

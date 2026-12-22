@@ -379,7 +379,7 @@ fn drop_revoked(shared: &Shared, batcher: &mut Batcher) {
 
 pub struct Settings {
     pub instance: String,
-    /// D5's negative control: also close batches on wall-clock age.
+    /// D5's negative control: close batches on wall-clock age instead of record time.
     pub rotate_wall_clock: bool,
 }
 
@@ -522,6 +522,7 @@ pub fn run(
                 let limits = Limits {
                     max_records: knobs.max_records,
                     rotate_ms: i64::from(knobs.rotate_s) * 1000,
+                    wall_clock: settings.rotate_wall_clock,
                 };
                 let epoch = shared.epoch(&rec.topic, rec.partition);
                 if let Some(b) = batcher.push(rec, limits, epoch, Instant::now()) {

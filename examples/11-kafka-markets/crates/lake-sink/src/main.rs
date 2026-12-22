@@ -52,7 +52,7 @@ struct Cli {
     group: String,
     #[arg(long, env = "EX11_HTTP_ADDR", default_value = "")]
     http: String,
-    /// Experiment D5's negative control: close batches on wall-clock age too.
+    /// Experiment D5's negative control: close batches on wall-clock age instead of record time.
     #[arg(long, env = "EX11_ROTATE_WALL_CLOCK")]
     rotate_wall_clock: bool,
     /// Write under this prefix instead of `raw/` (it must be below it: the RustFS policy's scope).
