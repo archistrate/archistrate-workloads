@@ -1046,6 +1046,9 @@ equivalent, and LAB.md points that out.
   counts every partition the action released, including those a crashed member got back once its session expired
   (no move between instances, but the outage). Connections to the Mac's gateway stall now and then: the scripts
   retry a GET, and a PATCH, POST or DELETE only when curl sent no request bytes, so an action is never applied twice.
+  A lab consumer's worker outlives stop and start (only a crash replaces it) and builds a new librdkafka client per
+  run: glibc's per-thread arenas grew one to 75 Mi of its 96 Mi limit over 15 G6 runs. With `MALLOC_ARENA_MAX=2` it
+  levels off at ~26 Mi after the second 100,000-event run (peak 36 Mi).
 
 **Worked example: G6, stop one of two consumers** (the owner's scenario; built in K.4, so the levers are proven
 before K.6):

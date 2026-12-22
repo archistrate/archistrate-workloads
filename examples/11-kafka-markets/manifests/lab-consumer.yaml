@@ -73,7 +73,8 @@ spec:
             - name: EX11_OIDC_CLIENT_SECRET
               valueFrom: {secretKeyRef: {name: kafka-client-lab-consumer, key: client-secret}}
             # The worker outlives stop/start and builds a new librdkafka client (and threads) per run:
-            # glibc's per-thread arenas fragmented it to 75 Mi of 96 Mi after 15 G6 runs (K.4b verify).
+            # glibc's per-thread arenas fragmented it to 75 Mi of 96 Mi after 15 G6 runs; with 2 arenas
+            # it levels off at ~26 Mi (K.4b verify).
             - {name: MALLOC_ARENA_MAX, value: "2"}
           ports:
             - {name: http, containerPort: 8080}
