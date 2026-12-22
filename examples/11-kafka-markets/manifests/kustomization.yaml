@@ -22,6 +22,6 @@ resources:
   - ../spark
 images:
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
-    digest: sha256:9c590d4bccd9f417e5da752329448c78238d74c96afde941b1b8fadd9a724070
+    digest: sha256:abb1ca63d32c89f5022f3b544049d957273c2349803c53c41e6c6709124f7db7
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/kafka-console
-    digest: sha256:2ab5b7e257aa8d6802ea126bd5bab27c2c92133202aa469bd2abe692a9f6fe64
+    digest: sha256:cfe3c9737c4a284925cd85ffbb3c8dc25464465368e096261eaf16e4639c9274
