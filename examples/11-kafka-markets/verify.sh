@@ -1147,7 +1147,7 @@ ex_log "Console (K.5b): the spread, and batch against stream (S1)"
 REC_OFF0="$(audit_end)"
 RP=/lab/spark-reconcile
 CP="s1-$RUN"
-rec() { api viewer "$RP"; }
+rec() { api viewer "$RP" "$@"; } # [jq filter]
 rec_view() { # the lake's dates and the checkpoints with a ledger (K.5a's runs wrote theirs)
   rec '.dates != [] and (.checkpoints | index("main")) and .max_concurrent == 1 and .active == [] and .default_checkpoint == "main"' >/dev/null
 }

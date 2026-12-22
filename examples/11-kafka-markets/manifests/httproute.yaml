@@ -21,6 +21,12 @@ spec:
       timeouts: {request: 960s}
       backendRefs:
         - {group: "", kind: Service, name: kafka-console-oauth2-proxy, port: 4180, weight: 1}
+    # Restarting the Spark stream answers once the old application is gone: up to 120 s.
+    - matches:
+        - path: {type: Exact, value: /api/lab/spark-bars/restart}
+      timeouts: {request: 150s}
+      backendRefs:
+        - {group: "", kind: Service, name: kafka-console-oauth2-proxy, port: 4180, weight: 1}
     - matches:
         - path: {type: PathPrefix, value: /}
       backendRefs:

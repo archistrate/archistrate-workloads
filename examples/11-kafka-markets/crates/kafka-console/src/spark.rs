@@ -21,7 +21,7 @@ use axum::extract::State;
 use ex11_common::control::{SparkBarsKnobs, SparkBarsSpec};
 use serde_json::{Map, Value, json};
 
-use crate::admin::{Caller, Done, audited};
+use crate::admin::{Caller, Done, audited, to_the_end};
 use crate::api::{ApiError, AppState, Shared, Viewer};
 use crate::audit::Action;
 use crate::kube::Write;
@@ -677,7 +677,8 @@ pub async fn stop(
     .await
 }
 
-/// `POST /api/lab/spark-bars/restart`: stop, wait until it's gone, start from the current spec.
+/// `POST /api/lab/spark-bars/restart`: stop, wait until it's gone (up to 120 s; the
+/// HTTPRoute and oauth2-proxy allow this route 150 s), start from the current spec.
 pub async fn restart(
     Caller(user): Caller,
     State(s): State<Shared>,
@@ -688,13 +689,16 @@ pub async fn restart(
         "lab-spark-restart",
         json!({"confirmed": req.confirm.is_some()}),
     );
-    audited(&s, &user, act, async {
-        confirmed(&req)?;
-        s.lab.ensure_loaded()?;
-        let before = remove(&s, &by, true).await?;
-        let mut done = create(&s, &by).await?;
-        done.before = Some(before);
-        Ok(done)
+    to_the_end(async move {
+        audited(&s, &user, act, async {
+            confirmed(&req)?;
+            s.lab.ensure_loaded()?;
+            let before = remove(&s, &by, true).await?;
+            let mut done = create(&s, &by).await?;
+            done.before = Some(before);
+            Ok(done)
+        })
+        .await
     })
     .await
 }

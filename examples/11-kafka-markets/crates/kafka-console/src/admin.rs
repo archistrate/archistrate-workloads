@@ -341,6 +341,17 @@ pub(crate) async fn audited(
     }
 }
 
+/// Run a slow action to its end even if the caller goes away. Axum drops the
+/// handler when the connection closes (Envoy's route timeout, a closed tab): that
+/// would leave a two-step action half done, and unaudited.
+pub(crate) async fn to_the_end<T: Send + 'static>(
+    action: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(action)
+        .await
+        .map_err(|e| ApiError::Upstream(anyhow::anyhow!("the action failed: {e}")))?
+}
+
 fn confirm(given: Option<&str>, expected: &str) -> Result<(), ApiError> {
     if given == Some(expected) {
         Ok(())
@@ -1057,6 +1068,19 @@ pub async fn reset_offsets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_action_outlives_its_caller() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let action = to_the_end(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let _ = tx.send(());
+            Ok(())
+        });
+        let route = tokio::time::timeout(Duration::from_millis(5), action).await;
+        assert!(route.is_err(), "the caller gave up first");
+        rx.await.expect("the action still finished");
+    }
 
     #[test]
     fn scratch_names() {
