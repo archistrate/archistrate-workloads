@@ -7,16 +7,20 @@
 //! `ex11.lab.state.v1` (`market-sim/run/<id>`) and the timeline; a restart
 //! resumes from the last acknowledged record, and removing the control record
 //! (a tombstone) cancels the run.
+//!
+//! `skew`, `buffer_kb` and `on_full` are the levers of experiments G1 and B3. With
+//! `on_full: drop` the dropped records depend on timing, so such a run isn't
+//! repeatable, and a restart resumes it only approximately.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use ex11_common::control::{
-    Delivery, KeyMode, MaxPace, Pace, Partitioner, Phase, RunSpec, RunState, StateBody,
-    StateRecord, keys,
+    Delivery, KeyMode, MaxPace, OnFull, Pace, Partitioner, Phase, RunProducer, RunSpec, RunState,
+    StateBody, StateRecord, keys,
 };
 use ex11_common::events::LabEvent;
 use ex11_common::kafka::KafkaEnv;
@@ -28,7 +32,7 @@ use rdkafka::util::Timeout;
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
-use crate::output::{self, OutRecord, Render};
+use crate::output::{self, OutRecord, Render, RunStats};
 use crate::plane::COMPONENT;
 use crate::stats::Stats;
 
@@ -102,7 +106,9 @@ impl Runs {
                 continue;
             }
             let resume = match self.known.remove(id) {
-                Some(s) if run_generation(&s) == Some(*generation) => s.delivered,
+                Some(s) if run_generation(&s) == Some(*generation) => {
+                    s.delivered + s.dropped.unwrap_or(0)
+                }
                 _ => 0,
             };
             let (cancel, cancelled) = watch::channel(false);
@@ -145,6 +151,15 @@ fn run_generation(s: &RunState) -> Option<u64> {
         .find_map(|w| w.strip_prefix("generation=")?.parse().ok())
 }
 
+/// What a run has done so far.
+#[derive(Debug, Clone, Default)]
+struct Tally {
+    published: u64,
+    delivered: u64,
+    dropped: u64,
+    producer: Option<RunProducer>,
+}
+
 struct RunTask {
     cfg: Arc<Config>,
     env: KafkaEnv,
@@ -159,14 +174,7 @@ struct RunTask {
 }
 
 impl RunTask {
-    async fn state(
-        &self,
-        published: u64,
-        delivered: u64,
-        phase: Phase,
-        started: &str,
-        msg: Option<String>,
-    ) {
+    async fn state(&self, t: Tally, phase: Phase, started: &str, msg: Option<String>) {
         let finished =
             matches!(phase, Phase::Done | Phase::Failed | Phase::Cancelled).then(ex11_common::now);
         let rec = StateRecord {
@@ -177,8 +185,8 @@ impl RunTask {
                 run_id: self.id.clone(),
                 target: self.spec.target.clone(),
                 count: self.spec.count,
-                published,
-                delivered,
+                published: t.published,
+                delivered: t.delivered,
                 phase,
                 started_at: started.to_owned(),
                 finished_at: finished,
@@ -187,6 +195,8 @@ impl RunTask {
                     self.generation,
                     msg.map(|m| format!(" {m}")).unwrap_or_default()
                 )),
+                dropped: (t.dropped > 0).then_some(t.dropped),
+                producer: t.producer,
             }),
         };
         let r = output::json_record(topics::STATE, &keys::run(COMPONENT, &self.id), Some(&rec));
@@ -214,8 +224,7 @@ impl RunTask {
         let spec = &self.spec;
         if !topics::is_run_target(&spec.target) {
             self.state(
-                0,
-                0,
+                Tally::default(),
                 Phase::Failed,
                 &started,
                 Some(format!(
@@ -234,10 +243,18 @@ impl RunTask {
             spec.linger_ms.unwrap_or(self.cfg.knobs.linger_ms),
             Some(txn_id),
         )?;
-        let producer: output::Producer_ = self
-            .env
-            .producer(&settings)?
-            .create_with_context(output::Ctx)?;
+        let run_stats = Arc::new(Mutex::new(RunStats::default()));
+        let mut client = self.env.producer(&settings)?;
+        client
+            .set("statistics.interval.ms", "1000")
+            // The default is 5 minutes: a run has to see partitions added while it publishes (G2).
+            .set("topic.metadata.refresh.interval.ms", "10000");
+        if let Some(kb) = spec.buffer_kb {
+            client.set("queue.buffering.max.kbytes", kb.to_string());
+        }
+        let producer: output::Producer_ = client.create_with_context(output::Ctx {
+            run: Some(run_stats.clone()),
+        })?;
         let transactional = settings.transactional_id.is_some();
         if transactional {
             tokio::task::block_in_place(|| {
@@ -247,8 +264,13 @@ impl RunTask {
         let partitions = match output::partition_count(&self.ctl, &spec.target).await {
             Ok(n) => n,
             Err(e) => {
-                self.state(0, 0, Phase::Failed, &started, Some(e.to_string()))
-                    .await;
+                self.state(
+                    Tally::default(),
+                    Phase::Failed,
+                    &started,
+                    Some(e.to_string()),
+                )
+                .await;
                 return Err(e);
             }
         };
@@ -259,7 +281,11 @@ impl RunTask {
         let mut render = Render::new(&self.source_prefix, &producer_id);
         render.key_mode = spec.key_mode.unwrap_or(KeyMode::SecurityId);
         render.partitioner = spec.partitioner.unwrap_or(Partitioner::Murmur2Random);
-        let params = self.cfg.knobs.gen_params();
+        let mut params = self.cfg.knobs.gen_params();
+        if let Some(skew) = spec.skew {
+            params.skew = skew;
+        }
+        let on_full = spec.on_full.unwrap_or_default();
         let rate = match spec.pace {
             None | Some(Pace::Max(MaxPace::Max)) => None,
             Some(Pace::Rate(r)) => Some(r),
@@ -286,11 +312,43 @@ impl RunTask {
         });
 
         let t0 = Instant::now();
+        let (mut dropped, mut queue_full, mut blocked) = (0u64, 0u64, Duration::ZERO);
+        // A transactional run resumes after its last commit: an acknowledged record of an
+        // open transaction is aborted when the generator dies.
+        let committed = AtomicU64::new(self.resume);
+        let tally =
+            |published: u64, dropped: u64, queue_full: u64, blocked: Duration, took: Duration| {
+                let s = run_stats
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let r3 = |x: f64| (x * 1000.0).round() / 1000.0;
+                Tally {
+                    published,
+                    delivered: if transactional {
+                        committed.load(Ordering::Relaxed)
+                    } else {
+                        delivered.load(Ordering::Relaxed)
+                    },
+                    dropped,
+                    producer: Some(RunProducer {
+                        seconds: r3(took.as_secs_f64()),
+                        queue_full,
+                        blocked_ms: blocked.as_millis() as u64,
+                        throttle_ms_max: s.throttle_ms_max,
+                        queue_ms_avg: r3(s.queue_ms_avg()),
+                        queue_ms_max: r3(s.queue_ms_max),
+                        rtt_ms_avg: r3(s.rtt_ms_avg()),
+                        sent_bytes: s.sent_bytes,
+                        records_per_batch: r3(s.records_per_batch()),
+                    }),
+                }
+            };
         let mut published = self.resume;
         let mut seen = 0u64;
         let mut last_report = Instant::now();
         let mut buf = Vec::new();
         let mut txn_open = false;
+        let mut txn_at = Instant::now();
         let mut outcome = Phase::Done;
         'outer: while published < spec.count {
             if sim.day_done() {
@@ -318,12 +376,28 @@ impl RunTask {
                 if transactional && !txn_open {
                     producer.begin_transaction()?;
                     txn_open = true;
+                    txn_at = Instant::now();
                 }
-                let f = output::enqueue(&producer, &r).await?;
-                if settings.acks == ex11_common::kafka::Acks::Zero {
-                    delivered.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    ftx.send(f).await.ok();
+                let mut sent = output::try_enqueue(&producer, &r)?;
+                if sent.is_none() {
+                    queue_full += 1;
+                    match on_full {
+                        OnFull::Drop => dropped += 1,
+                        OnFull::Block => {
+                            let since = Instant::now();
+                            sent = Some(output::enqueue(&producer, &r).await?);
+                            blocked += since.elapsed();
+                        }
+                    }
+                }
+                match sent {
+                    None => {}
+                    Some(_) if settings.acks == ex11_common::kafka::Acks::Zero => {
+                        delivered.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(f) => {
+                        ftx.send(f).await.ok();
+                    }
                 }
                 published += 1;
                 self.stats.runs_published.fetch_add(1, Ordering::Relaxed);
@@ -333,17 +407,19 @@ impl RunTask {
                         tokio::time::sleep(wait).await;
                     }
                 }
-                if transactional && published.is_multiple_of(10_000) {
+                if transactional
+                    && (published.is_multiple_of(10_000) || txn_at.elapsed().as_secs() >= 1)
+                {
                     tokio::task::block_in_place(|| {
                         producer.commit_transaction(Timeout::After(Duration::from_secs(60)))
                     })?;
                     txn_open = false;
+                    committed.store(published - dropped, Ordering::Relaxed);
                 }
                 if last_report.elapsed() >= Duration::from_secs(1) {
                     last_report = Instant::now();
                     self.state(
-                        published,
-                        delivered.load(Ordering::Relaxed),
+                        tally(published, dropped, queue_full, blocked, t0.elapsed()),
                         Phase::Running,
                         &started,
                         None,
@@ -365,26 +441,30 @@ impl RunTask {
                 tokio::task::block_in_place(|| {
                     producer.commit_transaction(Timeout::After(Duration::from_secs(60)))
                 })?;
+                committed.store(published - dropped, Ordering::Relaxed);
             }
         }
         tokio::task::block_in_place(|| producer.flush(Timeout::After(Duration::from_secs(60))))
             .context("flushing the run")?;
         drop(ftx);
         waiter.await.ok();
-        let (d, errs) = (
-            delivered.load(Ordering::Relaxed),
-            errors.load(Ordering::Relaxed),
-        );
+        let took = t0.elapsed();
+        // The last statistics window closes within a second.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let done = tally(published, dropped, queue_full, blocked, took);
+        let (d, errs) = (done.delivered, errors.load(Ordering::Relaxed));
         if errs > 0 && outcome == Phase::Done {
             outcome = Phase::Failed;
         }
         let msg = (errs > 0).then(|| format!("{errs} records not acknowledged"));
-        self.state(published, d, outcome, &started, msg).await;
+        let seen_by_producer = serde_json::to_value(&done.producer).unwrap_or_default();
+        self.state(done, outcome, &started, msg).await;
         self.event(
             "run-finished",
             serde_json::json!({
                 "run_id": self.id, "phase": outcome, "published": published, "delivered": d,
-                "errors": errs, "seconds": t0.elapsed().as_secs_f64(),
+                "errors": errs, "dropped": dropped, "producer": seen_by_producer,
+                "seconds": took.as_secs_f64(),
             }),
         )
         .await;

@@ -77,7 +77,7 @@ fn str_map(pairs: &[(&str, String)]) -> Value {
 
 /// The job's arguments from the resolved spec.
 pub fn driver_args(k: &SparkBarsKnobs) -> Vec<String> {
-    vec![
+    let mut args: Vec<String> = vec![
         "--max-offsets-per-trigger".into(),
         k.max_offsets_per_trigger.to_string(),
         "--trigger-s".into(),
@@ -92,7 +92,11 @@ pub fn driver_args(k: &SparkBarsKnobs) -> Vec<String> {
         if k.spread { "on" } else { "off" }.into(),
         "--quote-lookback-s".into(),
         k.quote_lookback_s.to_string(),
-    ]
+    ];
+    if let Some(t) = &k.starting_timestamp {
+        args.extend(["--starting-timestamp".into(), t.clone()]);
+    }
+    args
 }
 
 /// The bars stream's `SparkApplication` for `knobs`, started at `generation` by
@@ -256,6 +260,12 @@ pub fn spark_application(cfg: &Spark, job: &Job) -> Value {
         (
             "spark.sql.catalog.lakehouse.token-refresh-enabled",
             "true".into(),
+        ),
+        // A new token with the client's credential, not by token exchange (the default):
+        // Keycloak refuses that, and every job died when its first token expired (5 minutes).
+        (
+            "spark.sql.catalog.lakehouse.token-exchange-enabled",
+            "false".into(),
         ),
         (
             "spark.sql.catalog.lakehouse.rest-metrics-reporting-enabled",
@@ -1004,6 +1014,18 @@ pub(crate) mod tests {
             "the client secret is referenced, never copied"
         );
         assert!(text.contains("kafka-client-spark"));
+    }
+
+    #[test]
+    fn a_starting_timestamp_reaches_the_driver() {
+        let spec = |t: &str| SparkBarsSpec {
+            starting_timestamp: Some(t.into()),
+            ..Default::default()
+        };
+        let at = "2026-12-22T09:15:00.000000Z";
+        let args = driver_args(&SparkBarsKnobs::default().apply(&spec(at)).unwrap());
+        assert_eq!(args[args.len() - 2..], ["--starting-timestamp", at]);
+        assert!(SparkBarsKnobs::default().apply(&spec("yesterday")).is_err());
     }
 
     #[test]

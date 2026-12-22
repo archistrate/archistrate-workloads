@@ -24,7 +24,7 @@
 #   xp_lag_start <group> <csv>   sample lag per partition every XP_LAG_EVERY s (★ 2)
 #   xp_lag_stop
 #   xp_evidence <group> <topic>  the timeline's analysis of the group (DESIGN §7.5)
-#   xp_kill_pod <pod>            delete a pod hard (--grace-period=0 --force), marked
+#   xp_kill_pod <pod>            crash a pod: cut off the network, then deleted; marked
 #   xp_sparkline <values...>     ▁▂▃▄▅▆▇█ of the values (the lag curves in Markdown)
 #
 #   XP_RESULTS   results directory (★ experiments/results); files <id>/<UTC>.{md,csv,json}
@@ -83,16 +83,22 @@ xp_init() {
 xp_t0() { XP_T0_MS="$(xp_ms)"; }
 
 xp_get() { # <path> [jq filter]
-  local status try
+  local status try out=0 body="$XP_JAR/body.$BASHPID" # the lag sampler reads at the same time
   for try in 1 2 3; do
-    status="$(ex_oidc_get "$EX11_CONSOLE_URL/api$1" "$XP_JAR/admin" "$XP_JAR/body")"
+    status="$(ex_oidc_get "$EX11_CONSOLE_URL/api$1" "$XP_JAR/admin" "$body")"
     status="${status##*$'\n'}"
     [[ "$status" == 000 ]] || break
     printf '    GET /api%s: no connection (attempt %s of 3)\n' "$1" "$try" >&2
     sleep 3
   done
-  [[ "$status" == 200 ]] || { printf '    GET /api%s: HTTP %s %s\n' "$1" "$status" "$(head -c 300 "$XP_JAR/body")" >&2; return 1; }
-  jq -er "${2:-.}" "$XP_JAR/body"
+  if [[ "$status" == 200 ]]; then
+    jq -er "${2:-.}" "$body" || out=$?
+  else
+    printf '    GET /api%s: HTTP %s %s\n' "$1" "$status" "$(head -c 300 "$body" 2>/dev/null)" >&2
+    out=1
+  fi
+  rm -f "$body"
+  return "$out"
 }
 
 xp_send() { # <method> <path> <json>: retried only if the request was never sent (no connection to the gateway)
@@ -185,9 +191,8 @@ xp_lag_stop() {
 
 xp_evidence() { xp_get "/lab/evidence?group=$1&topic=$2"; }
 
-xp_kill_pod() { # <pod>
-  kubectl -n "$EX_NAMESPACE" delete pod "$1" --grace-period=0 --force >/dev/null 2>&1 || return 1
-  xp_mark "pod $1 deleted hard (--grace-period=0 --force)"
+xp_kill_pod() { # <pod>: the marker carries the moment of the cut
+  ex11_cut "$1" && xp_mark "pod $1 killed" && ex11_kill_pod "$1"
 }
 
 xp_sparkline() { # <values...>: one block per value, scaled to the largest

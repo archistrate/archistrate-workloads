@@ -783,7 +783,10 @@ impl Loop {
         let Some(m) = &self.member else {
             return vec![];
         };
-        let max = batch_size(self.knobs.processing_delay_ms);
+        let max = self.knobs.max_poll_records.map_or_else(
+            || batch_size(self.knobs.processing_delay_ms),
+            |n| n as usize,
+        );
         let mut batch = Vec::new();
         let mut timeout = Duration::from_millis(200);
         while batch.len() < max {
@@ -843,6 +846,16 @@ impl Loop {
         // The commit callback writes the `committed` event (or `commit-error`).
         if let Err(e) = m.consumer.commit(&tpl, CommitMode::Sync) {
             warn!(error = %e, when, "commit");
+            // The callback doesn't run for a refused synchronous commit (B7: an evicted member's).
+            self.shared
+                .counters
+                .commit_errors
+                .fetch_add(1, Ordering::Relaxed);
+            self.shared.group_event(
+                "commit-error",
+                &m.knobs.group,
+                json!({"error": e.to_string(), "commit": m.knobs.commit, "offsets": offsets_json(&tpl)}),
+            );
         }
     }
 

@@ -1,0 +1,22 @@
+{
+  "component": "lab-consumer",
+  "kind": "spec",
+  "generation": 7,
+  "updated_at": "2026-12-21T18:00:00.000000Z",
+  "updated_by": "ex-11-kafka-markets-admin",
+  "spec": {
+    "state": "crashed",
+    "topic": "ex11.scratch.g6-20261221t180000z",
+    "group": "ex11.lab-consumer.g6-20261221t180000z",
+    "processing_delay_ms": 2,
+    "commit": "auto",
+    "auto_commit_ms": 5000,
+    "group_protocol": "classic",
+    "assignor": "cooperative-sticky",
+    "static_membership": true,
+    "session_timeout_ms": 45000,
+    "max_poll_interval_ms": 300000,
+    "crash_after": 1000,
+    "max_poll_records": 501
+  }
+}

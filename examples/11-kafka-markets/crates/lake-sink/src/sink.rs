@@ -379,7 +379,7 @@ fn drop_revoked(shared: &Shared, batcher: &mut Batcher) {
 
 pub struct Settings {
     pub instance: String,
-    /// D5's negative control: also close batches on wall-clock age.
+    /// D5's negative control: close batches on wall-clock age instead of record time.
     pub rotate_wall_clock: bool,
 }
 
@@ -522,6 +522,7 @@ pub fn run(
                 let limits = Limits {
                     max_records: knobs.max_records,
                     rotate_ms: i64::from(knobs.rotate_s) * 1000,
+                    wall_clock: settings.rotate_wall_clock,
                 };
                 let epoch = shared.epoch(&rec.topic, rec.partition);
                 if let Some(b) = batcher.push(rec, limits, epoch, Instant::now()) {
@@ -555,7 +556,7 @@ struct Encoded {
     poison: Vec<Poison>,
 }
 
-fn encode(b: Batch) -> Result<Encoded> {
+fn encode(b: Batch, prefix: &str) -> Result<Encoded> {
     let rows = b.rows();
     let mut objects = Vec::with_capacity(b.groups.len());
     for ((sim_date, hour), group) in b.groups {
@@ -575,7 +576,7 @@ fn encode(b: Batch) -> Result<Encoded> {
             ("ex11.last_offset", b.last.to_string()),
         ];
         let bytes = rows::encode(&group.finish()?, &source)?;
-        objects.push((name.key(), bytes));
+        objects.push((name.key_under(prefix), bytes));
     }
     Ok(Encoded {
         topic: b.topic,
@@ -594,6 +595,8 @@ pub struct Uploader {
     pub s3: aws_sdk_s3::Client,
     pub bucket: String,
     pub dlq: FutureProducer,
+    /// `raw/`, or a replay's prefix below it.
+    pub prefix: String,
     pub shared: Arc<Shared>,
 }
 
@@ -626,7 +629,7 @@ impl Uploader {
         if delay > 0 {
             tokio::time::sleep(Duration::from_millis(u64::from(delay))).await;
         }
-        let enc = match tokio::task::block_in_place(|| encode(b)) {
+        let enc = match tokio::task::block_in_place(|| encode(b, &self.prefix)) {
             Ok(e) => e,
             Err(e) => {
                 // Committing later batches would skip this one's offsets: crash and replay.
@@ -713,6 +716,9 @@ impl Uploader {
                 .await
                 .map_err(|e| anyhow::anyhow!("PUT {key}: {}", DisplayErrorContext(&e)))?;
             total += bytes.len() as u64;
+        }
+        if self.prefix != ex11_common::lake::RAW_PREFIX {
+            return Ok(total); // a replay: the original wrote its poison records to the DLQ
         }
         let dlq = topics::dlq(&enc.topic);
         for p in &enc.poison {

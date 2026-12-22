@@ -346,6 +346,8 @@ pub struct SparkBarsSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting_offsets: Option<StartingOffsets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spread: Option<bool>,
@@ -360,6 +362,9 @@ pub struct SparkBarsKnobs {
     /// Simulated seconds.
     pub watermark_s: u32,
     pub starting_offsets: StartingOffsets,
+    /// Instead of `starting_offsets`: the first record at or after this record timestamp (experiment R1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_timestamp: Option<String>,
     /// The checkpoint directory name under `checkpoints/<query>/`.
     pub checkpoint: String,
     /// Run the spread query (trades as-of quotes) next to the bars.
@@ -375,6 +380,7 @@ impl Default for SparkBarsKnobs {
             trigger_s: 10,
             watermark_s: 120,
             starting_offsets: StartingOffsets::Earliest,
+            starting_timestamp: None,
             checkpoint: "main".into(),
             spread: true,
             quote_lookback_s: 120,
@@ -403,6 +409,15 @@ impl SparkBarsKnobs {
                 "checkpoint must match ^[a-z0-9][a-z0-9-]{{0,31}}$ (got {checkpoint:?})"
             ));
         }
+        let starting_timestamp = s
+            .starting_timestamp
+            .clone()
+            .or_else(|| self.starting_timestamp.clone());
+        if let Some(t) = &starting_timestamp
+            && chrono::DateTime::parse_from_rfc3339(t).is_err()
+        {
+            return Err(format!("starting_timestamp must be RFC 3339 (got {t:?})"));
+        }
         Ok(Self {
             max_offsets_per_trigger: in_range(
                 "max_offsets_per_trigger",
@@ -419,6 +434,7 @@ impl SparkBarsKnobs {
                 3600,
             )?,
             starting_offsets: s.starting_offsets.unwrap_or(self.starting_offsets),
+            starting_timestamp,
             checkpoint,
             spread: s.spread.unwrap_or(self.spread),
             quote_lookback_s: in_range(
@@ -504,6 +520,8 @@ pub struct LabConsumerSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_poll_interval_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_poll_records: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_after: Option<u64>,
 }
 
@@ -522,6 +540,7 @@ impl LabConsumerSpec {
             static_membership: over.static_membership.or(self.static_membership),
             session_timeout_ms: over.session_timeout_ms.or(self.session_timeout_ms),
             max_poll_interval_ms: over.max_poll_interval_ms.or(self.max_poll_interval_ms),
+            max_poll_records: over.max_poll_records.or(self.max_poll_records),
             crash_after: over.crash_after.or(self.crash_after),
         }
     }
@@ -561,6 +580,9 @@ pub struct LabConsumerKnobs {
     /// Classic protocol only; the consumer protocol's is the broker's `group.consumer.session.timeout.ms`.
     pub session_timeout_ms: u32,
     pub max_poll_interval_ms: u32,
+    /// Records processed between two polls; `None`: about 1 s of processing (experiment B7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_poll_records: Option<u32>,
     /// Crash (exit 137) after this many records since the consumer joined: mid-batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crash_after: Option<u64>,
@@ -580,6 +602,7 @@ impl Default for LabConsumerKnobs {
             static_membership: false,
             session_timeout_ms: 45_000,
             max_poll_interval_ms: 300_000,
+            max_poll_records: None,
             crash_after: None,
         }
     }
@@ -641,6 +664,11 @@ impl LabConsumerKnobs {
                 6000,
                 3_600_000,
             )?,
+            max_poll_records: s
+                .max_poll_records
+                .or(self.max_poll_records)
+                .map(|n| in_range("max_poll_records", n, 1, 500))
+                .transpose()?,
             crash_after: s.crash_after.or(self.crash_after),
         };
         if k.crash_after
@@ -735,6 +763,24 @@ pub struct RunSpec {
     pub linger_ms: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partitioner: Option<Partitioner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skew: Option<Skew>,
+    /// `queue.buffering.max.kbytes` (default: librdkafka's 1 GiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_kb: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_full: Option<OnFull>,
+}
+
+/// What a run does with a record when the producer's buffer is full (experiment B3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnFull {
+    /// Wait for room: the source slows down, nothing is lost.
+    #[default]
+    Block,
+    /// Count the record and go on: the source keeps its pace.
+    Drop,
 }
 
 /// The value of a state record.
@@ -903,6 +949,25 @@ pub struct RunState {
     pub finished_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Records not sent because the buffer was full (`on_full: drop`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub producer: Option<RunProducer>,
+}
+
+/// What a run's producer saw (`state.v1.json`; experiments B2, B3, B6).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunProducer {
+    pub seconds: f64,
+    pub queue_full: u64,
+    pub blocked_ms: u64,
+    pub throttle_ms_max: u64,
+    pub queue_ms_avg: f64,
+    pub queue_ms_max: f64,
+    pub rtt_ms_avg: f64,
+    pub sent_bytes: u64,
+    pub records_per_batch: f64,
 }
 
 /// Control and state keys.

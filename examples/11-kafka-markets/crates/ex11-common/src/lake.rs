@@ -34,8 +34,13 @@ pub struct ObjectName {
 
 impl ObjectName {
     pub fn key(&self) -> String {
+        self.key_under(RAW_PREFIX)
+    }
+
+    /// The key under another prefix: a replay's copy, to compare with the original (experiment R1).
+    pub fn key_under(&self, prefix: &str) -> String {
         format!(
-            "{RAW_PREFIX}{}/date={}/hour={:02}/{}-{}-{}.parquet",
+            "{prefix}{}/date={}/hour={:02}/{}-{}-{}.parquet",
             self.topic, self.sim_date, self.hour, self.partition, self.first, self.last
         )
     }
@@ -178,6 +183,10 @@ mod tests {
             n.key(),
             "raw/ex11.markets.trades.v1/date=2026-01-05/hour=09/3-100-199.parquet"
         );
+        // A replay's copy keeps the name and never counts as an object of the lake.
+        let copy = n.key_under("raw/replay/r1/");
+        assert_eq!(copy, n.key().replacen("raw/", "raw/replay/r1/", 1));
+        assert_eq!(ObjectName::parse(&copy), None);
         assert_eq!(ObjectName::parse(&n.key()), Some(n));
         for bad in [
             "raw/t/date=2026-01-05/hour=09/3-100-199.csv",

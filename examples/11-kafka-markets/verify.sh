@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Run it on a fresh deploy, before any experiment or Spark stream of your own: the
+# Spark checks expect no table yet, and count every bar written twice.
+#
 # Verify example 11-kafka-markets (K.1). Positive: Argo CD owns a running
 # market-sim; offsets advance on every partition of trades and quotes; each
 # security_id sits on one partition, the one Java's partitioner picks
@@ -768,13 +771,13 @@ parquet_preview() { # browse date= and hour= to an object: DECIMAL prices, the b
     && printf '    %s: %s\n' "$key" "$(api viewer "/lake/object?key=$key" '{rows, compression, created_by,
       first: (.preview[0] | {event_id, price, kafka_offset})}' | jq -c .)" >&2
 }
-sink_crash_recovers() { # kill -9 with records in the open batches; the restart replays from the committed offsets
+sink_crash_recovers() { # a crash with records in the open batches; the restart replays from the committed offsets
   local open before c="" deadline uid
   open="$(comp lake-sink | jq '[.instances[0].consumer.partitions[] | .batch_records // 0] | add')"
   before="$(cov)" && uid="$(kubectl -n "$EX_NAMESPACE" get pod lake-sink-0 -o jsonpath='{.metadata.uid}')" || return 1
   printf '    killing lake-sink-0 with %s records in its open batches\n' "$open" >&2
   (( open > 0 )) || return 1
-  kubectl -n "$EX_NAMESPACE" delete pod lake-sink-0 --grace-period=0 --force >/dev/null 2>&1
+  ex11_kill_pod lake-sink-0 || return 1
   deadline=$((SECONDS + 180))
   until [[ "$(kubectl -n "$EX_NAMESPACE" get pod lake-sink-0 -o jsonpath='{.metadata.uid} {.status.containerStatuses[0].ready}' 2>/dev/null)" =~ ^[a-z0-9-]+\ true$ ]] \
     && [[ "$(kubectl -n "$EX_NAMESPACE" get pod lake-sink-0 -o jsonpath='{.metadata.uid}')" != "$uid" ]]; do
@@ -1067,13 +1070,13 @@ iceberg_view() { # Polaris, as the BFF's reader principal: the table with identi
     and any(.partitioning[]; .transform == "identity" and .name == "sim_date")
     and any(.snapshots[]; .summary["spark.sql.streaming.queryId"] != null))' <<<"$v" >/dev/null
 }
-spark_driver_killed() { # a forced delete of the driver pod: the operator restarts the application from its checkpoints
+spark_driver_killed() { # a crash of the driver pod: the operator restarts the application from its checkpoints
   local m driver attempt rows
   m="$(spk)" || return 1
   driver="$(jq -r .spark.driver.name <<<"$m")" attempt="$(jq -r '.spark.attempt.id // 0' <<<"$m")"
   rows="$(spark_table | jq .rows)" || return 1
   printf '    killing %s (attempt %s, %s rows)\n' "$driver" "$attempt" "$rows" >&2
-  kubectl -n "$EX_NAMESPACE" delete pod "$driver" --grace-period=0 --force >/dev/null 2>&1 || return 1
+  ex11_kill_pod "$driver" || return 1
   spark_until 600 "$SPARK_UP and .spark.driver.name != \"$driver\"" \
     && table_until 300 ".rows > $rows and .duplicates == 0"
 }

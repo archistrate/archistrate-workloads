@@ -38,7 +38,8 @@ kafka-client-spark, never from the CR):
 
 Usage:
   bars_stream.py [--max-offsets-per-trigger 20000] [--trigger-s 10] [--watermark-s 120]
-                 [--starting-offsets earliest|latest] [--checkpoint main]
+                 [--starting-offsets earliest|latest] [--starting-timestamp 2026-12-22T09:15:00.000000Z]
+                 [--checkpoint main]
                  [--spread on|off] [--quote-lookback-s 120]
 """
 import argparse
@@ -46,6 +47,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from pyspark.sql import SparkSession, functions as F, types as T
@@ -524,12 +526,18 @@ def serve(port, progress, spark, settings):
 # ---------------------------------------------------------------- main
 
 
+def timestamp_ms(text):
+    """RFC 3339 -> epoch milliseconds, Spark's startingTimestamp."""
+    return round(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--max-offsets-per-trigger", type=int, default=20000)
     p.add_argument("--trigger-s", type=int, default=10)
     p.add_argument("--watermark-s", type=int, default=120)
     p.add_argument("--starting-offsets", choices=["earliest", "latest"], default="earliest")
+    p.add_argument("--starting-timestamp", help="instead of --starting-offsets: record time, RFC 3339 UTC (R1)")
     p.add_argument("--checkpoint", default="main")
     p.add_argument("--spread", choices=["on", "off"], default="on")
     p.add_argument("--quote-lookback-s", type=int, default=120)
@@ -554,11 +562,16 @@ def main():
 
     kafka = kafka_options()
 
+    # A partition with nothing at or after the timestamp starts at its end.
+    start = ({"startingTimestamp": str(timestamp_ms(args.starting_timestamp)),
+              "startingOffsetsByTimestampStrategy": "latest"} if args.starting_timestamp
+             else {"startingOffsets": args.starting_offsets})
+
     def source(topic, max_offsets):
         return (spark.readStream.format("kafka")
                 .options(**kafka)
                 .option("subscribe", topic)
-                .option("startingOffsets", args.starting_offsets)
+                .options(**start)
                 .option("maxOffsetsPerTrigger", str(max_offsets))
                 .option("groupIdPrefix", "ex11.spark")
                 .option("kafka.isolation.level", "read_committed")

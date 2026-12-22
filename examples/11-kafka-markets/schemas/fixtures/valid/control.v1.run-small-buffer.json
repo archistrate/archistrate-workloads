@@ -1,0 +1,21 @@
+{
+  "component": "market-sim",
+  "kind": "run",
+  "generation": 1,
+  "updated_at": "2026-12-20T18:05:00.000000Z",
+  "updated_by": "experiments/G6.sh",
+  "spec": {
+    "count": 100000,
+    "target": "ex11.scratch.g6",
+    "seed": 7,
+    "pace": 2000,
+    "key_mode": "security_id",
+    "delivery": "idempotent",
+    "skew": {
+      "mode": "hot-key",
+      "hot_share": 0.5
+    },
+    "buffer_kb": 256,
+    "on_full": "drop"
+  }
+}

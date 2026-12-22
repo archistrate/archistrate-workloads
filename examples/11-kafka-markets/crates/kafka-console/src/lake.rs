@@ -80,6 +80,7 @@ pub async fn list(
             json!({
                 "key": key,
                 "size": o.size(),
+                "etag": o.e_tag().map(|t| t.trim_matches('"')),
                 "last_modified": o.last_modified().map(|t| t.to_string()),
                 "partition": name.as_ref().map(|n| n.partition),
                 "first": name.as_ref().map(|n| n.first),
