@@ -558,7 +558,7 @@ export interface RunState {
   finished_at?: string;
   message?: string;
   dropped?: number;
-  // librdkafka's statistics of the run (B2, B3, B6).
+  // librdkafka's statistics of the run (B2, B3, B6, D1, O4).
   producer?: {
     seconds: number;
     queue_full: number;
@@ -569,6 +569,8 @@ export interface RunState {
     rtt_ms_avg: number;
     sent_bytes: number;
     records_per_batch: number;
+    request_timeouts?: number;
+    disconnects?: number;
   };
 }
 

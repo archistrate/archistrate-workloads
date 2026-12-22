@@ -121,7 +121,7 @@
         "dropped": {"type": "integer", "minimum": 1, "description": "Records not sent because the producer's buffer was full (on_full: drop)."},
         "producer": {
           "type": "object",
-          "description": "What the run's producer saw (librdkafka statistics; experiments B2, B3, B6).",
+          "description": "What the run's producer saw (librdkafka statistics; experiments B2, B3, B6, D1, O4).",
           "required": ["seconds", "queue_full", "blocked_ms", "throttle_ms_max", "queue_ms_avg", "queue_ms_max", "rtt_ms_avg", "sent_bytes", "records_per_batch"],
           "properties": {
             "seconds": {"type": "number", "minimum": 0, "description": "From the first record to the last acknowledgement."},
@@ -132,7 +132,9 @@
             "queue_ms_max": {"type": "number", "minimum": 0},
             "rtt_ms_avg": {"type": "number", "minimum": 0, "description": "Mean produce request round trip."},
             "sent_bytes": {"type": "integer", "minimum": 0, "description": "Bytes on the wire (compressed batches and request headers)."},
-            "records_per_batch": {"type": "number", "minimum": 0}
+            "records_per_batch": {"type": "number", "minimum": 0},
+            "request_timeouts": {"type": "integer", "minimum": 0},
+            "disconnects": {"type": "integer", "minimum": 0, "description": "Broker connections lost."}
           }
         }
       }

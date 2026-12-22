@@ -21,6 +21,8 @@
     "queue_ms_max": 2210.0,
     "rtt_ms_avg": 6.25,
     "sent_bytes": 5242880,
-    "records_per_batch": 118.4
+    "records_per_batch": 118.4,
+    "request_timeouts": 0,
+    "disconnects": 1
   }
 }
