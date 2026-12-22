@@ -1259,6 +1259,9 @@ equivalent, and LAB.md points that out.
   token exchange unless `token-exchange-enabled` is `false`. Keycloak refuses that for these clients, so the first commit after
   the token's 5 minutes ended the job, and the operator started the next attempt from the checkpoint. No check had
   watched one driver for longer. The console sets the property now; S2 checks that one driver runs the whole stream.
+* **The scripts had a race of their own.** The lag sampler and the script wrote their answers to the same file, so now and then
+  the script read the sampler's: `verify.sh`'s G6 failed on it once (14 of 60 reads were wrong with a sampler that never
+  pauses). Each process has its own file now.
 * **Cumulative numbers remember earlier experiments.** The auditor's latency histogram counts since it started. O3 takes
   the difference between two readings; before, a restart of market-sim an hour earlier could fail it.
 
