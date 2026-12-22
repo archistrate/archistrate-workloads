@@ -1238,6 +1238,26 @@ equivalent, and LAB.md points that out.
 * **A transactional run could lose records.** Its resume point counted acknowledged records, including those of the
   transaction that dies with the generator. It now counts committed ones, and commits at least every second.
 
+**Found in the verify (K.6a).**
+* **A NetworkPolicy isn't a network fault on kind.** kindnet evaluates new connections only, so a consumer labelled for
+  the egress-deny policy `lab-isolated` kept its broker connections, and G8's partitions never moved. The policy is gone. `ex11_cut`
+  starts an ephemeral container in the pod's network namespace that sends everything into a blackhole, except to the
+  pod's gateway: the kubelet's probes keep passing, or it would restart the container. It doesn't depend on the CNI.
+* **A forced delete isn't a crash.** With `--grace-period=0 --force` the API server forgets the pod at once, but the kubelet
+  still sends SIGTERM and waits 2 s. The lab consumer committed and left its group, and market-sim finished its step: D4, D5
+  and G5 held without testing what they claim. A container's first process can't be killed from inside its own PID
+  namespace either, so `ex11_kill_pod` cuts the pod off before it deletes it: whatever the process still does, nobody
+  sees it. `verify.sh` uses it for lake-sink and the Spark driver too.
+* **Metric labels keep the hyphen.** The brokers replace `.` in topic names, not `-`. The console looked for `_`, so no
+  scratch topic had a size or a rate, and B6 passed by skipping its disk check. It only skips now if the live topic has no
+  size either.
+* **A tolerance can hide the opposite of the claim.** S2 sampled the state after one watermark delay and accepted 40% of
+  growth: it "levelled off" while it still grew by every arriving row. `dropDuplicatesWithinWatermark` keeps an event for
+  twice the delay (the watermark is one delay behind, and has to pass the event's time plus the delay). S2 waits for that
+  now and accepts 10%.
+* **Cumulative numbers remember earlier experiments.** The auditor's latency histogram counts since it started. O3 takes
+  the difference between two readings; before, a restart of market-sim an hour earlier could fail it.
+
 **Worked example: G6, stop one of two consumers** (the owner's scenario; built in K.4, so the levers are proven
 before K.6):
 

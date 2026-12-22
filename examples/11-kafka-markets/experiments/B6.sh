@@ -15,7 +15,7 @@ xp_options "COUNT PACE LINGER_MS" "$@"
 
 xp_begin B6 "linger.ms: latency for bytes"
 xp_book "ch. 3 (linger.ms, batch.size, compression.type)"
-xp_predict "At $PACE events/s over 6 partitions a partition gets about $((PACE / 6)) records a second. Without a linger most batches hold one record, and zstd has nothing to compress against: about 400 bytes per event with headers. With $LINGER_MS ms a batch holds ~$((PACE * LINGER_MS / 6000)) records and a record costs a fraction of that. The price is up to $LINGER_MS ms of waiting in the producer."
+xp_predict "At $PACE events/s over 6 partitions a partition gets about $((PACE / 6)) records a second. Without a linger most batches hold one record, and zstd has nothing to compress against: about 500 bytes per event with headers. With $LINGER_MS ms a batch holds ~$((PACE * LINGER_MS / 6000)) records and a record costs a fraction of that. The price is up to $LINGER_MS ms of waiting in the producer."
 xp_param "Runs" "$COUNT events at $PACE/s, 6 partitions, zstd; \`linger_ms\` 0 and $LINGER_MS"
 
 for arm in "none 0" "linger $LINGER_MS"; do
