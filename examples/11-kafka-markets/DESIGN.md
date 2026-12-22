@@ -348,7 +348,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | BFF: `kafkatopics`, `kafkausers`, `kafkas`, `kafkanodepools` get/list/watch (GitOps-managed topics, the ACLs, the cluster's version and node pools) | Role `ex-11-kafka-markets-console-read` in `kafka` (`prereq/console-rbac.yaml`) | admin-applied cross-namespace read (pre-tenancy compromise) |
 | BFF: PromQL on Prometheus `:9090` (replica sizes, partition rates, the KRaft quorum; K.2b: lag history) | platform `monitoring` NetworkPolicy `prometheus-from-app-namespaces`, the `kafka-console` pod only (platform ADR 0010, monitoring row; P8) | Prometheus has no authorization, so the grant names one pod, not the namespace |
 | S3 `ex-11-kafka-markets`: lake-sink rw `raw/`; spark rw `checkpoints/` and ro `raw/`; kafka-console ro `*` | RustFS policies named `system:serviceaccount:ex-11-kafka-markets:<sa>` | `_lib/rustfs.sh` (K.1, root keys through an `rc` pod, like platforms/rustfs "Operations"). The opt-in and the network allow-list are platform PR P3 |
-| Iceberg namespace `ex11_markets` in catalog `lakehouse`, and nothing else (owner decision, 2026-12-20) | Polaris principal `service-account-ex-11-kafka-markets-spark`; principal role `ex-11-kafka-markets-writer`; catalog role on `lakehouse` with table and namespace privileges on `ex11_markets` only. Keycloak realm role `polaris-ex-11-kafka-markets-writer` (Polaris maps `polaris-*` to principal roles) on the client's service account, added to its tokens by a **client-level** scope mapping (not the shared `microprofile-jwt` scope) | `_lib/polaris.sh` (K.5, management API as root, pre-tenancy compromise). `ex_extra_leftovers` also checks `polaris-ex-11-kafka-markets-*` realm roles, outside `_lib/keycloak.sh`'s `ex-<NN-name>-*` naming. The network path is platform PR P7 |
+| Iceberg namespace `ex11_markets` in catalog `lakehouse`, and nothing else (owner decision, 2026-12-20) | Polaris principal `service-account-ex-11-kafka-markets-spark`; principal role `ex-11-kafka-markets-writer`; catalog role on `lakehouse` with table and namespace privileges on `ex11_markets` only. Keycloak realm role `polaris-ex-11-kafka-markets-writer` (Polaris maps `polaris-*` to principal roles) on the client's service account, added to its tokens by a **client-level** scope mapping and emitted in `groups` by a client-level mapper (not the shared `microprofile-jwt` scope, which Keycloak applies only to holders of its own roles) | `_lib/polaris.sh` (K.5, management API as root, pre-tenancy compromise). `ex_extra_leftovers` also checks `polaris-ex-11-kafka-markets-*` realm roles, outside `_lib/keycloak.sh`'s `ex-<NN-name>-*` naming. The network path is platform PR P7 |
 | BFF: read-only Iceberg snapshot view (Cluster area, K.5a) | Polaris principal `service-account-ex-11-kafka-markets-console-bff` with a reader role on `ex11_markets` only (realm role `polaris-ex-11-kafka-markets-reader`, same mechanism) | `_lib/polaris.sh` (K.5) |
 
 ## 5. Console scope (K.2 observe, K.3 manage and Lab)
@@ -699,6 +699,22 @@ status.
 * **A local test** (`spark/test_bars_stream.py`) runs the pipeline in the platform image without Kafka or Polaris:
   text files in, a Hadoop Iceberg catalog out. It covers OHLCV and VWAP, the de-duplication, a watermark drop, the
   bar-1m.v1 records and their headers, a restart with the checkpoint (no duplicates) and one without it (duplicates).
+
+**Found in the verify (K.5a).**
+* **The operator never watched the namespace.** It reads `watchedNamespaces` only at start (dynamic config is off),
+  and the chart doesn't roll it when its ConfigMap changes; K.1 added `ex-11-kafka-markets` a day after its last
+  start, so the first `SparkApplication` got no status at all. The platform's operator pod now carries the list as
+  an annotation, so a new namespace rolls it.
+* **Polaris saw no principal role.** It maps `polaris-*` entries of the token's `groups` claim, which only the
+  `microprofile-jwt` scope emits, and Keycloak applies a client scope with role scope mappings only to a subject
+  holding one of those roles: requesting the scope was silently ignored. `_lib/polaris.sh` gives each client its own
+  `groups` mapper (realm roles, filtered by the client's scope mappings).
+* **Vended credentials failed for reads.** For a read-only vend Polaris adds `kms:Decrypt` on
+  `arn:aws:kms:<region>:<account>:key/*` to the session policy, and RustFS STS rejects the policy. The platform's
+  kind catalog now sets `kmsUnavailable` (RustFS has no KMS), as Polaris's own RustFS test does.
+* **The first spec change didn't show as pending.** A stream started from the Git defaults was stamped generation 0,
+  the same as the first control record; it now has no generation until a record exists.
+* Argo CD's Role in the namespace needed `configmaps` (the jobs ConfigMap).
 
 ### 7.4 Batch reconciliation (K.5b)
 
