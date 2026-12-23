@@ -399,6 +399,14 @@ bff_refuses_foreign_token() {
   [[ -n "$token" ]] || { echo "    no client-credentials token" >&2; return 1; }
   bff_status 401 -H "X-Forwarded-Access-Token: $token"
 }
+broker_experiments_refuse() { # K.6b: before they touch anything
+  local id out
+  for id in D1 D2 O1 O2 O4; do
+    if out="$(env -u EX11_DISRUPTIVE "$EX_DIR/experiments/$id.sh" 2>&1)" || [[ "$out" != *EX11_DISRUPTIVE=1* ]]; then
+      printf '    %s: %s\n' "$id" "$out" >&2; return 1
+    fi
+  done
+}
 
 check "the viewer ($(console_user viewer)) signs in through oauth2-proxy" signs_in viewer 200
 check "the console's SPA is served to the viewer" spa_served
@@ -1271,6 +1279,8 @@ if bff_port_forward; then
 else
   printf '  FAIL %s\n' "port-forward to svc/kafka-console" >&2; failures=$((failures + 1))
 fi
+
+check "the experiments that stop shared brokers (D1 D2 O1 O2 O4) refuse to run without EX11_DISRUPTIVE=1 (K.6b)" broker_experiments_refuse
 
 ex_log "The verification groups"
 check "both group readers ran to the end and left their groups" groups_finished

@@ -929,7 +929,7 @@ sink. D53 already named it; K.7 now builds it.
 * **Memory is the real limit.**
   * Steady state ≈ 0.85 GiB (lab consumers idle); one Spark application adds ≈ 2.8 GiB, so the peak is ≈ 3.7 GiB
     of ~8 GiB.
-  * Cruise Control, when switched on, adds ≈ 0.75 GiB.
+  * Cruise Control, when switched on, adds ≈ 0.2 GiB (measured in K.6b; the request is 320 Mi).
   * A second concurrent Spark application would leave ~2 GiB, hence `spark.max_concurrent` ★ 1.
 
 **Kafka disk per broker** (RF 3 on 3 brokers: every broker holds every partition). The worst case is
@@ -968,7 +968,7 @@ sink. D53 already named it; K.7 now builds it.
 | Spark streaming (driver + 1 executor, `1g` each; the executor may use 2 cores, K.5b) | on demand | 0.45 (limit 3) | ≈ 2.8 Gi | K.5+, started from the console |
 | Spark batch | on demand | 0.45 (limit 3) | ≈ 2.8 Gi | runs and exits; not concurrently with streaming unless `spark.max_concurrent` is raised |
 | Kafka Exporter (platform) | 1 | 50m | 64 Mi | P8 |
-| Cruise Control (platform) | 1 | 500m | ≈ 0.75 Gi | P9, off by default, switched at runtime |
+| Cruise Control (platform) | 1 | 100m | 320 Mi | P9, off by default, switched at runtime |
 
 Steady state without Spark is ≈ 0.5 CPU and ≈ 0.85 Gi (lab consumers idle).
 
@@ -980,6 +980,7 @@ nodes are combined controller + broker nodes, so two of them down also loses the
 what D2 shows. These scripts require `EX11_DISRUPTIVE=1` and restore the cluster in an exit trap. To keep a broker
 down, they cordon its node and delete the pod: local-PV affinity keeps it Pending. Plan step **K.6b** runs them,
 with P9, in a session of their own; K.6a runs every other K.6 experiment (planning review, 2026-12-20).
+How they protect the cluster is in §11.1, "As built (K.6b)".
 
 ## 9. Platform prerequisites (PR list)
 
@@ -996,7 +997,7 @@ K.6b, P10 before K.7b.
 | P6 | K.1 | `kind/scripts/lib-hosts.sh` | `kafka-lab.$KIND_DOMAIN` in `KIND_HOSTNAMES` | The managed hosts block (the Let's Encrypt wildcard and the wildcard DNS record already cover the name) |
 | P7 | K.1 (used in K.5) | `polaris/manifests/networking.yaml` (NetworkPolicy `polaris-server`) | Add the example namespace to the namespaces allowed on :8181 (today `spark`, `polaris`, `kgateway-system`) | Spark drivers in the example namespace call the Iceberg REST catalog in-cluster. Found live on 2026-12-20 |
 | P8 | K.2a | `kafka/manifests/cluster/kafka-cluster.yaml`, `kafka/values.yaml`, `products/kafka/monitoring/`, two wave-2 elements in `applicationsets/kind-kafka.yaml`, `monitoring/manifests/networking.yaml` | `metricsConfig: strimziMetricsReporter` (allow-list regex), `kafkaExporter` (every non-internal topic, every group; image from the GHCR mirror), the upstream dashboards `strimzi-kafka`, `strimzi-kraft`, `strimzi-kafka-exporter` (`kind-kafka-monitoring`) and a PodMonitor rendered only when its CRD exists (`kind-kafka-podmonitors`); Prometheus admits the console pod (ADR 0010 monitoring row). **As built:** the OAuth dashboard is left out (its metrics exist only through the JMX exporter) | The console's data and history, and the operations experiments. Changing `metricsConfig` rolled the brokers once (verified, 2026-12-20) |
-| P9 | K.6b | `kafka/manifests/cluster/` (kustomize), `applicationsets/kind-kafka.yaml`, new `scripts/kafka/cruise-control.sh` | **Cruise Control as a runtime switch, off by default** (owner decision, 2026-12-20). Details below | `KafkaRebalance` for O2; ≈ 0.75 GiB while on |
+| P9 | K.6b | `kafka/manifests/cluster/` (kustomize), `applicationsets/kind-kafka.yaml`, new `scripts/kafka/cruise-control.sh` | **Cruise Control as a runtime switch, off by default** (owner decision, 2026-12-20). Details below | `KafkaRebalance` for O2; ≈ 0.2 GiB while on |
 | P10 | K.7b | `kafka/values.yaml` (`watchNamespaces`), `bootstrap/values.yaml` (`examples` project), then `helm upgrade argocd`; workloads `images.yaml` | ★ The Strimzi operator also watches `ex-11-kafka-markets` (a new ADR 0010 row); whitelist `kafka.strimzi.io/KafkaConnect` and `KafkaConnector`; a Connect image with the ClickHouse sink plugin, built by the ADR 0002 pipeline (multi-arch, digest-pinned), carrying the plugin's notices (ADR 0002 decision 8; `cargo deny` doesn't cover a jar, so its license is checked explicitly) | Strimzi watches only `kafka` today, so a `KafkaConnect` in the example namespace would be ignored. Strimzi's `spec.build` would need registry push credentials in the cluster. Alternative: a central Connect cluster in `kafka` that the example only configures. Planning review, 2026-12-20 |
 
 **P9: how the Cruise Control switch works.**
@@ -1014,9 +1015,13 @@ K.6b, P10 before K.7b.
   That's safe with RF 3 and `min.insync.replicas` 2, but it's a shared-cluster event, so experiment O2 needs
   `EX11_DISRUPTIVE=1`.
 * **Lifetime.** The switch isn't persisted. A cluster rebuild starts with it off, like the default.
-* **To verify in the PR.** The kind ApplicationSets use RollingSync, so the PR must show that an Application changed
-  this way gets synced. If it doesn't, the fallback is a Git switch: list the component in the `kind-kafka-cluster`
-  element and commit.
+* **RollingSync doesn't sync it, so the script does** (K.6b, on Argo CD v3.5.2 in a local kind cluster with the real
+  manifests). The ApplicationSet keeps the changed field, also after a reconcile and a restart of its controller, but
+  the Application stayed `OutOfSync` for as long as we watched: RollingSync reacts to a new Git revision, not to a new
+  spec (argoproj/argo-cd#30556). The script therefore starts the sync operation, as `cnpg-backups.sh` does, and the Git
+  switch planned as the fallback isn't needed.
+* **As built.** On: 3 minutes, off: 4 minutes (local); 2 minutes each on the Mac. Cruise Control uses about 200 MiB, not 0.75 GiB. `off` also
+  deletes its three topics.
 
 **Checked live on 2026-12-20 (previously open):**
 * Prometheus already selects PodMonitors in every namespace, but only those labelled
@@ -1122,8 +1127,8 @@ in six stages, and the script does stages 2–5:
 
 | ID | Theme | Hypothesis → assertion | Knob | Observed with | Ch. | Step |
 |---|---|---|---|---|---|---|
-| D1 | Delivery | acks=0/1 lose records when the leader dies; acks=all + idempotence loses and duplicates none | `delivery`, `acks` × delete the leader pod (disruptive) | auditor gaps/dups | 3, 7 | K.6b |
-| D2 | Delivery | `min.insync.replicas=2`: one broker down → writes succeed; two down → `NOT_ENOUGH_REPLICAS` and, with combined nodes, quorum loss | cordon + delete 1, then 2 brokers (disruptive) | producer errors, quorum view | 7 | K.6b |
+| D1 | Delivery | acks=0/1 lose records when a leader dies whose followers had fallen behind, although the producer was told they are written (acks=1); acks=all + idempotence loses and duplicates none | `delivery`, `acks` × the leader cut off from its followers, then SIGKILL (disruptive) | records confirmed vs in the topic; the new leader's first offset vs where the old one cut its log | 3, 7 | K.6b |
+| D2 | Delivery | `min.insync.replicas=2`: one broker down → writes succeed; a second one stopped → `NOT_ENOUGH_REPLICAS` for acks=all, acks=1 still accepted, and, with combined nodes, quorum loss. If the second one vanishes instead, nobody can shrink the ISR: timeouts, not `NOT_ENOUGH_REPLICAS` | cordon + delete 1, then 2 brokers; `--second cut` (disruptive) | write probe at both acks, quorum view | 7 | K.6b |
 | D3 | Delivery | Aborted transactions are invisible to `read_committed`, visible to `read_uncommitted`; LSO holds back lag | `ex11-lab tx-copy --abort-every N` | console tail at both isolation levels | 8 | K.6a |
 | D4 | Delivery | A transactional generator killed mid-step resumes with no gaps or dups; the idempotent mode shows bounded dups | `delivery=transactional` vs `idempotent`, `kill -9` | auditor | 8 | K.6a |
 | D5 | Delivery | A sink killed mid-batch leaves no gaps and no overlapping objects; wall-clock rotation (negative control) overlaps | kill the sink; `--rotate-wall-clock` | object list, auditor vs lake | 7, 9 | K.4 |
@@ -1154,10 +1159,10 @@ in six stages, and the script does stages 2–5:
 | A1 | Admin | Every console action maps to one Admin API call and ACL | console actions | `ex11.lab.audit.v1` | 5 | K.3 |
 | A2 | Security | Wrong topic, wrong principal and no token are refused; tokens re-authenticate at `connections.max.reauth.ms` | probes, a short token TTL | errors, OAuth metrics | 11 | K.1/K.6a |
 | A3 | Pipelines | Under the same crashes, ClickHouse's Kafka engine (at-least-once) duplicates, `ch-sink` (deterministic batches + `insert_deduplication_token`) doesn't, and the `KafkaConnect` sink matches its exactly-once claim or not; the S3 sink is the baseline | crash each path's consumer mid-batch | auditor vs row counts per table | 9 | K.7 |
-| O1 | Operations | A broker loss shrinks the ISR (under-replicated > 0); a restart expands it | delete a broker (disruptive) | ISR, URP | 6, 13 | K.6b |
-| O2 | Operations | After restarts, leadership is skewed until a preferred-leader election runs; a Cruise Control `KafkaRebalance` then evens out partition load | `kafka-leader-election`, then `scripts/kafka/cruise-control.sh on` + `KafkaRebalance` (disruptive: the switch rolls the brokers) | leaders and bytes per broker | 12 | K.6b |
+| O1 | Operations | A broker stopped for maintenance shrinks every ISR (each survivor reports as many under-replicated partitions as it leads); a restart expands them, but the leadership stays away | cordon + delete a broker (disruptive) | the brokers' own metrics every 1–2 s | 6, 13 | K.6b |
+| O2 | Operations | After a restart, leadership is skewed until a preferred-leader election runs; that restores the planned leaders, not an even load: where they put a busy topic on one broker, a Cruise Control `KafkaRebalance` moves leaderships by measured load | `kafka-leader-election`, then `scripts/kafka/cruise-control.sh on` + `KafkaRebalance` (disruptive: the switch rolls the brokers) | leaders and share of the records per broker | 12 | K.6b |
 | O3 | Operations | Lag agrees across Kafka Exporter, the Admin API and the auditor's end-to-end latency | — | three sources | 13 | K.6a |
-| O4 | Operations (broker failures) | Killing the leader of a partition stops writes to it for the election window. Producers retry on `NOT_LEADER_OR_FOLLOWER` and lose nothing at `acks=all`; consumers of that partition stall, then resume from the new leader | delete the leader's broker pod (disruptive) | producer retry/error counts, timeline, lag gap, election time | 6, 7 | K.6b |
+| O4 | Operations (broker failures) | A clean stop hands the leadership over in under a second. A crash stops writes until the controller misses the heartbeats (`broker.session.timeout.ms`, 9 s): at acks=1 on the partitions it led, at acks=all **on every partition**, because it is in every ISR (the others return earlier if the broker restarts and follows again first); consumers stall everywhere too (the high watermark stands still). Producers with retries see latency and lose nothing | SIGTERM, then SIGKILL to the leader (disruptive) | write probe without retries, leader epochs from the brokers' logs, the consumer's timeline | 6, 7 | K.6b |
 
 **Kafka 4.3 vs the book** (each LAB.md entry notes it):
 * KRaft only: no ZooKeeper in ch. 6 or 12.
@@ -1183,8 +1188,10 @@ equivalent, and LAB.md points that out.
 | Poison, late, out-of-order or keyless records | generator knobs | no |
 | Add partitions, delete records, reset offsets | `KafkaTopic` patch; the console | no (example topics only) |
 | Kill the Spark driver or a sink mid-batch | delete the pod; `crash_after` | no |
-| Kill a broker (or the leader of a partition) | delete its pod; Strimzi restarts it | **yes**: `EX11_DISRUPTIVE=1` |
-| Keep a broker down | cordon its node and delete the pod; uncordon in an exit trap | **yes** |
+| Stop a broker | delete its pod: SIGTERM and 30 s, a controlled shutdown; Strimzi starts it again | **yes**: `EX11_DISRUPTIVE=1` |
+| Crash a broker | SIGKILL to its JVM from inside the container (the first process is `tini`); the kubelet restarts the container | **yes** |
+| Separate a broker from its peers, or from everybody | the network cut above, in the broker's pod and only for the given addresses; lifts itself after 3 minutes | **yes** |
+| Keep a broker down | cordon its node and delete the pod; uncordoned on exit, by the watchdog, or by `restore-brokers.sh` | **yes** |
 | Switch Cruise Control | `scripts/kafka/cruise-control.sh` (rolls the brokers) | **yes** |
 
 **Evidence, collected by every script.**
@@ -1264,6 +1271,57 @@ equivalent, and LAB.md points that out.
   pauses). Each process has its own file now.
 * **Cumulative numbers remember earlier experiments.** The auditor's latency histogram counts since it started. O3 takes
   the difference between two readings; before, a restart of market-sim an hour earlier could fail it.
+
+**As built (K.6b).** `experiments/brokers.sh` holds the faults, the evidence and the way back; `restore-brokers.sh` is the
+way back on its own.
+* **The way back doesn't depend on the experiment.** The cluster is shared, so:
+  * a script starts only with `EX11_DISRUPTIVE=1`, on a healthy cluster with Cruise Control off and no node cordoned;
+  * the restore runs first on exit, before topics and consumers are cleaned up (they need Kafka). It uses only
+    `kubectl`, because the console needs Kafka too: uncordon, lift the cuts, wait for three brokers with every replica
+    in sync, elect the preferred leaders, wait for the `Kafka` CR;
+  * a watchdog process does the same if the script is killed, and a network cut lifts itself after 3 minutes;
+  * nodes are cordoned with an annotation that says by which run, and only those are uncordoned;
+  * every script ends with two checks on the cluster itself: it is whole, and every other tenant's consumer group that
+    had members before has them again.
+* **What a dead broker takes with it.** The original O4 expected only the partitions it led to stop. With RF 3 on three
+  brokers it is in every ISR, so acks=all stops everywhere until the controller fences it, and so do the consumers.
+  (Or until it follows again: see "Found in the verify" below.)
+* **Two brokers down is two different failures.** Stopped, the second one leaves the ISRs before it goes:
+  `NOT_ENOUGH_REPLICAS`. Gone without a word, it stays in them, because the quorum that could remove it went with it:
+  timeouts.
+* **D1 needs a leader without followers.** Followers fetch within milliseconds, so a plain crash loses acks=1 records
+  only by luck. The leader is first cut off from its peers, but not from the producers.
+* **One fault, three producers.** D1 runs its three acks settings at the same time against the same broker: comparable,
+  and one crash instead of three.
+* **Evidence comes from the brokers.** Prometheus scrapes every 30 s and the console needs Kafka, so the scripts read
+  each broker's metrics endpoint and its log: leader epochs, offsets and truncations with exact times. Writes without
+  retries (`ex11-lab probe`) show the outage that a normal producer hides.
+* **Cruise Control can't see a hot partition.** O2 first used a hot key, 68% of the records on one broker, and got a proposal
+  with no moves. Kafka reports bytes per topic and broker, and Cruise Control splits them evenly over the partitions of
+  that topic which the broker leads (`SamplingUtils`: `topicMetrics / numLeaders`), so the hot one looks like its cold
+  neighbour; and it takes a move only if the target stays within 10% of the average. O2 now creates its topics with
+  chosen leaders, 8-2-2 for a busy one and 0-6-6 for an idle one: even counts, uneven load, and pieces small enough to
+  move (with 4-1-1 it moved one, because a second would have overloaded its target).
+* **librdkafka forgets a failed broker's statistics** once the cluster's metadata no longer lists it, so the run's
+  producer adds up its lost connections itself. It doesn't count retried batches at all: the longest wait of a record in
+  the producer is the honest number.
+* **A run's progress reports no longer wait for their acknowledgement.** The leader of the state topic may be the broker
+  that was just stopped, and the run stood still with it.
+
+**Found in the verify (K.6b).**
+* **A crashed broker holds up acks=all until it is fenced or until it follows again, whichever comes first.** The kubelet
+  restarts the container within a second or two. About 5 s after the crash the new process has read the metadata and
+  fetches from the leaders, while the controller still refuses to register it (`DUPLICATE_BROKER_REGISTRATION`: the old
+  session lives for up to 9 s). It was never taken out of the ISRs, so its fetches count, and the high watermark moves
+  again. The partitions it led itself have no such shortcut: they wait for the election. O4 measures both times.
+* **The write probe ended an outage too early.** It took the time at which the next successful write was *sent*. Behind an
+  unanswered acks=all request that write waits in line, for longer than its own timeout, so an outage of 5 s looked like
+  2.6 s. An outage now ends with an acknowledgement.
+* **An experiment must not need Kafka during its own fault.** D1 set a timeline marker while a broker was cut off from its
+  followers. A marker writes to the audit topic, which that broker led: 504, and the script stopped (and restored). The
+  marker now comes before the fault.
+* **O2 measured a load for 20 s**, and the random batches of keyless records put a broker's share within 0.002 of the
+  limit. It is a minute now.
 
 **Worked example: G6, stop one of two consumers** (the owner's scenario; built in K.4, so the levers are proven
 before K.6):

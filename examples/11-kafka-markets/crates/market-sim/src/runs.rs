@@ -174,7 +174,13 @@ struct RunTask {
 }
 
 impl RunTask {
-    async fn state(&self, t: Tally, phase: Phase, started: &str, msg: Option<String>) {
+    fn state_record(
+        &self,
+        t: Tally,
+        phase: Phase,
+        started: &str,
+        msg: Option<String>,
+    ) -> OutRecord {
         let finished =
             matches!(phase, Phase::Done | Phase::Failed | Phase::Cancelled).then(ex11_common::now);
         let rec = StateRecord {
@@ -199,23 +205,44 @@ impl RunTask {
                 producer: t.producer,
             }),
         };
-        let r = output::json_record(topics::STATE, &keys::run(COMPONENT, &self.id), Some(&rec));
+        output::json_record(topics::STATE, &keys::run(COMPONENT, &self.id), Some(&rec))
+    }
+
+    async fn state(&self, t: Tally, phase: Phase, started: &str, msg: Option<String>) {
+        let r = self.state_record(t, phase, started, msg);
         if let Err(e) = output::deliver(&self.ctl, &r).await {
             warn!(error = %e, "writing run state failed");
         }
     }
 
-    async fn event(&self, kind: &str, details: serde_json::Value) {
-        let e = LabEvent {
+    fn event_record(&self, kind: &str, details: serde_json::Value) -> OutRecord {
+        output::event_record(&LabEvent {
             component: COMPONENT.into(),
             instance: self.instance.clone(),
             at: ex11_common::now(),
             kind: kind.into(),
             sim_time: None,
             details,
-        };
-        if let Err(err) = output::deliver(&self.ctl, &output::event_record(&e)).await {
+        })
+    }
+
+    async fn event(&self, kind: &str, details: serde_json::Value) {
+        if let Err(err) = output::deliver(&self.ctl, &self.event_record(kind, details)).await {
             warn!(error = %err, "writing a timeline event failed");
+        }
+    }
+
+    /// The run goes on without the acknowledgements: the leader of the state or timeline
+    /// topic may be the broker an experiment has just stopped (O4).
+    async fn progress(&self, t: Tally, started: &str) {
+        let details = serde_json::json!({"run_id": self.id, "published": t.published, "count": self.spec.count});
+        for r in [
+            self.state_record(t, Phase::Running, started, None),
+            self.event_record("run-progress", details),
+        ] {
+            if let Err(e) = output::enqueue(&self.ctl, &r).await {
+                warn!(error = %e, "reporting the run's progress failed");
+            }
         }
     }
 
@@ -340,6 +367,8 @@ impl RunTask {
                         rtt_ms_avg: r3(s.rtt_ms_avg()),
                         sent_bytes: s.sent_bytes,
                         records_per_batch: r3(s.records_per_batch()),
+                        request_timeouts: s.request_timeouts.total,
+                        disconnects: s.disconnects.total,
                     }),
                 }
             };
@@ -418,14 +447,11 @@ impl RunTask {
                 }
                 if last_report.elapsed() >= Duration::from_secs(1) {
                     last_report = Instant::now();
-                    self.state(
+                    self.progress(
                         tally(published, dropped, queue_full, blocked, t0.elapsed()),
-                        Phase::Running,
                         &started,
-                        None,
                     )
                     .await;
-                    self.event("run-progress", serde_json::json!({"run_id": self.id, "published": published, "count": spec.count})).await;
                 }
                 if published >= spec.count {
                     break 'outer;

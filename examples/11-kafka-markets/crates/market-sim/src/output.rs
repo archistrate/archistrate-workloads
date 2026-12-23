@@ -233,12 +233,34 @@ impl ClientContext for Ctx {
     }
 }
 
+/// The sum of a counter that librdkafka keeps per broker. It forgets a broker, with its
+/// counters, once the cluster's metadata doesn't list it any more: exactly the one that failed.
+#[derive(Debug, Clone, Default)]
+pub struct PerBroker {
+    last: HashMap<String, u64>,
+    pub total: u64,
+}
+
+impl PerBroker {
+    fn add(&mut self, now: impl Iterator<Item = (String, u64)>) {
+        let now: HashMap<String, u64> = now.collect();
+        for (broker, n) in &now {
+            let before = self.last.get(broker).copied().unwrap_or(0);
+            // A broker that returned counts from 0 again.
+            self.total += if *n < before { *n } else { n - before };
+        }
+        self.last = now;
+    }
+}
+
 /// `statistics.interval.ms` windows of a run's producer, merged over its brokers.
 #[derive(Debug, Clone, Default)]
 pub struct RunStats {
     pub throttle_ms_max: u64,
     pub queue_ms_max: f64,
     pub sent_bytes: u64,
+    pub request_timeouts: PerBroker,
+    pub disconnects: PerBroker,
     /// (records, batches)
     batches: (f64, f64),
     queue: (f64, f64),
@@ -248,6 +270,12 @@ pub struct RunStats {
 impl RunStats {
     fn add(&mut self, s: &Statistics) {
         self.sent_bytes = s.tx_bytes.max(0) as u64;
+        let brokers = || s.brokers.iter();
+        self.request_timeouts
+            .add(brokers().map(|(name, b)| (name.clone(), b.req_timeouts)));
+        self.disconnects.add(
+            brokers().map(|(name, b)| (name.clone(), b.disconnects.unwrap_or(0).max(0) as u64)),
+        );
         for w in s.topics.values().map(|t| &t.batchcnt) {
             self.batches.0 += w.avg as f64 * w.cnt as f64;
             self.batches.1 += w.cnt as f64;
@@ -590,4 +618,23 @@ pub fn print(r: &OutRecord) {
         "value": value,
     });
     println!("{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PerBroker;
+
+    #[test]
+    fn a_forgotten_broker_keeps_its_count() {
+        let mut c = PerBroker::default();
+        let mut see = |now: &[(&str, u64)]| {
+            c.add(now.iter().map(|(b, n)| ((*b).to_owned(), *n)));
+            c.total
+        };
+        assert_eq!(see(&[("a", 0), ("b", 1)]), 1);
+        assert_eq!(see(&[("a", 0), ("b", 3)]), 3);
+        // b is fenced, then back with a new connection.
+        assert_eq!(see(&[("a", 0)]), 3);
+        assert_eq!(see(&[("a", 1), ("b", 1)]), 5);
+    }
 }

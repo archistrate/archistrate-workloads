@@ -30,12 +30,12 @@ use sha2::{Digest, Sha256};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-fn result(v: &impl Serialize) -> Result<()> {
+pub fn result(v: &impl Serialize) -> Result<()> {
     println!("RESULT {}", serde_json::to_string(v)?);
     Ok(())
 }
 
-fn scratch(topic: &str) -> Result<()> {
+pub fn scratch(topic: &str) -> Result<()> {
     if !topic.starts_with(topics::SCRATCH_PREFIX) {
         bail!(
             "{topic} is not a scratch topic ({}*)",

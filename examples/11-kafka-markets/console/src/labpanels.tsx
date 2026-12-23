@@ -390,6 +390,7 @@ export function Runs({ runs, root, onDone }: { runs: LabRun[]; root: JsonSchema;
                     <div className="muted small">
                       {r.state.producer.records_per_batch} records/batch, {bytes(r.state.producer.sent_bytes)} sent, waited{" "}
                       {Math.round(r.state.producer.queue_ms_avg)} ms, throttled up to {r.state.producer.throttle_ms_max} ms
+                      {(r.state.producer.disconnects ?? 0) > 0 && `, ${num(r.state.producer.disconnects ?? 0)} connections lost`}
                     </div>
                   )}
                 </td>

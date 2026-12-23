@@ -5,6 +5,7 @@
 //! Every check prints what it saw and exits 0 (as expected) or 1 (not); 2 is an error.
 
 mod instruments;
+mod probe;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -194,6 +195,22 @@ enum Cmd {
         #[arg(long)]
         seconds: u64,
     },
+    /// Write to every partition of the scratch topic TOPIC for SECONDS, without retries: when
+    /// writes failed, and with what (experiments D2, O1, O4).
+    Probe {
+        #[arg(long)]
+        topic: String,
+        /// `all`, `1`, `0`; repeat it to compare them side by side.
+        #[arg(long = "acks", value_parser = parse_acks, default_value = "all")]
+        acks: Vec<Acks>,
+        #[arg(long)]
+        seconds: u64,
+        #[arg(long, default_value_t = 200)]
+        every_ms: u64,
+        /// How long a write may take before it counts as failed.
+        #[arg(long, default_value_t = 2000)]
+        timeout_ms: u64,
+    },
     /// Delete the consumer groups and topics with these prefixes.
     Cleanup {
         #[arg(long, default_value = "ex11.")]
@@ -256,6 +273,15 @@ fn main() {
             eprintln!("error: {e:#}");
             std::process::exit(2);
         }
+    }
+}
+
+fn parse_acks(s: &str) -> Result<Acks, String> {
+    match s {
+        "0" => Ok(Acks::Zero),
+        "1" => Ok(Acks::One),
+        "all" => Ok(Acks::All),
+        _ => Err("0, 1 or all".to_owned()),
     }
 }
 
@@ -322,6 +348,22 @@ async fn run(cmd: Cmd) -> Result<bool> {
             topic,
             timestamp,
         } => instruments::reset_group(&env, &group, &topic, &timestamp),
+        Cmd::Probe {
+            topic,
+            acks,
+            seconds,
+            every_ms,
+            timeout_ms,
+        } => {
+            let p = probe::Probe {
+                topic,
+                acks,
+                seconds,
+                every_ms,
+                timeout_ms,
+            };
+            probe::probe(&env, &p).await
+        }
         Cmd::Reauth { topic, seconds } => instruments::reauth(&env, &topic, seconds).await,
         Cmd::Evidence {
             group,

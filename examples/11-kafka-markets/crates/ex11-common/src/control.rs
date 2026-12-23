@@ -956,7 +956,7 @@ pub struct RunState {
     pub producer: Option<RunProducer>,
 }
 
-/// What a run's producer saw (`state.v1.json`; experiments B2, B3, B6).
+/// What a run's producer saw (`state.v1.json`; experiments B2, B3, B6, D1, O4).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunProducer {
     pub seconds: f64,
@@ -968,6 +968,11 @@ pub struct RunProducer {
     pub rtt_ms_avg: f64,
     pub sent_bytes: u64,
     pub records_per_batch: f64,
+    /// Requests that timed out, and connections lost: a broker failure as the producer saw it.
+    #[serde(default)]
+    pub request_timeouts: u64,
+    #[serde(default)]
+    pub disconnects: u64,
 }
 
 /// Control and state keys.
