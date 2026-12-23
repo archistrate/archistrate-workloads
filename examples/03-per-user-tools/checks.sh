@@ -12,7 +12,8 @@
 #   mcp <who> <method> <params> [header...]
 #                                 one MCP request: "<HTTP status> <answer>", also shown.
 #                                 <who> `nobody` has no token
-#   server_calls                  one JSON line per tool call that reached the server
+#   server_calls                  one JSON line per tool call that reached the server, over
+#                                 the pod's whole life (so also from earlier runs)
 #   gateway_calls <sub>           agentgateway's log lines of this route for a user
 # ---------------------------------------------------------------------------
 

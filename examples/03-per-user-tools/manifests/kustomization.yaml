@@ -13,3 +13,6 @@ resources:
   - gateway.yaml
   - runtime.yaml
   - agent.yaml
+images:
+  - name: ghcr.io/archistrate/workloads/examples/03-per-user-tools/team-notes
+    digest: sha256:a4cb5731b8a25fd5806ab7063b06534e4d7a3f73485ef8c2c02fc53192a84671

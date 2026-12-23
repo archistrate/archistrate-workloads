@@ -124,6 +124,9 @@ check "bob's answer has nothing from the notebook" bob_learned_nothing
 check "the agent called the gateway as bob, and got only 403" gateway_refused_bob
 
 ex_log "The same users without the Agent: their own tokens at the gateway"
+# Fresh tokens: they live 5 minutes, and two turns of a real model can take longer.
+sign_in alice alice
+sign_in bob bob
 gateway_open
 check "alice sees the tools of a reader" tools_are alice '["list_notes","whoami"]'
 check "she reads the notebook" tool_says "$(server_pod)" alice tools/call '{"name":"list_notes","arguments":{}}'

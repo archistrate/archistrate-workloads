@@ -78,7 +78,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: ["ALL"]}
 ---
-# In: only the agentgateway proxy. Out: nothing.
+# In: only the agentgateway proxy. Out: nothing (Egress is listed without a rule).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -100,4 +100,3 @@ spec:
               gateway.networking.k8s.io/gateway-name: agentgateway
       ports:
         - {protocol: TCP, port: http}
-  egress: []

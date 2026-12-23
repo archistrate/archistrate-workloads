@@ -46,8 +46,9 @@ user_password() {
   [[ -z "$encoded" ]] || base64 -d <<<"$encoded"
 }
 
-# users_ensure <alice|bob>...: create or update the users, their groups and the
-# Secret. Passwords that exist are kept.
+# users_ensure <alice|bob>...: create or update these users, their groups and the
+# Secret. Stored passwords are kept; missing ones are new, so name every user that
+# exists, or its old password no longer matches the Secret.
 users_ensure() {
   local user
   local -A password=()

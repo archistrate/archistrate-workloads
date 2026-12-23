@@ -18,19 +18,21 @@ ex_ate_login
 # deletes the templates, so an orphaned tag still counts as a leftover.
 mapfile -t TEMPLATE_UIDS < <(ex_ate_template_uids "$EX_NAMESPACE" "$AGENT")
 
+# An interrupted teardown may have lost the Secret or a group. Every user that still
+# exists gets the stored (or a new) password, and may use kagent to delete sessions.
+existing=()
 for user in "${USERS[@]}"; do
-  name="$(username "$user")"
-  ex_log "Deleting $name's kagent sessions"
-  if [[ -z "$(ex_kc_user_id "$name")" ]]; then
-    ex_ok "Keycloak user $name absent: no sessions to delete"
-    continue
-  fi
-  if [[ -z "$(user_password "$user")" ]]; then
-    # An interrupted teardown lost the Secret: give the user a fresh password.
+  if [[ -n "$(ex_kc_user_id "$(username "$user")")" ]]; then
+    existing+=("$user")
     USER_GROUPS[$user]="kagent-users"
-    users_ensure "$user"
+  else
+    ex_ok "Keycloak user $(username "$user") absent: no sessions to delete"
   fi
-  ex_kagent_sessions "$name" "$(user_password "$user")" delete
+done
+if (( ${#existing[@]} )); then users_ensure "${existing[@]}"; fi
+for user in "${existing[@]}"; do
+  ex_log "Deleting $(username "$user")'s kagent sessions"
+  ex_kagent_sessions "$(username "$user")" "$(user_password "$user")" delete
 done
 
 ex_app_delete
