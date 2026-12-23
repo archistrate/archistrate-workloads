@@ -53,6 +53,9 @@ Constraints:
 8. **Licenses.** `cargo deny check licenses` (and the npm equivalent for UIs) runs in CI with an allow-list. Each image
    carries the generated third-party notices of what it links statically (for example librdkafka, OpenSSL, curl and
    zstd) under `/usr/share/doc/<image>/`.
+   A Java archive is outside both checks (added in platform Step K.7b): list what it bundles, with licenses, in a file
+   next to the Dockerfile, and let the image build fail if the archive contains anything else
+   (`examples/11-kafka-markets/connect/`).
 
 9. **Build cache** (added in platform Step K.2a, 2026-12-20). Each Dockerfile compiles its dependencies in their
    own layer, keyed only by the lock files: `cargo chef cook` for Rust (librdkafka, OpenSSL, curl and zstd are most of
