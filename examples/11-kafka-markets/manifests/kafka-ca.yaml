@@ -2,15 +2,21 @@
 # `internal` listener, copied from `kafka` by ESO. The platform grants
 # ex-11-kafka-markets/external-secrets-kafka-ca read on that one Secret
 # (kafka-ca-readers.yaml, platform ADR 0010); the Spark tier uses the same pattern.
+# Before everything else (sync waves): a pod waits for a missing Secret, but Strimzi doesn't.
+# It gives up on the KafkaConnect, and the connector then blocks every later try.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: external-secrets-kafka-ca
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 ---
 apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: kafka-cluster-ca
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   provider:
     kubernetes:
@@ -29,6 +35,8 @@ apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: kafka-cluster-ca
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
 spec:
   refreshInterval: "15m"
   secretStoreRef:
