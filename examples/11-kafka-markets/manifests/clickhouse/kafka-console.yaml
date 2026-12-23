@@ -1,0 +1,28 @@
+# The console's ClickHouse page: SQL user ex11_markets_console, which may only
+# SELECT in the example's database.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-console
+spec:
+  template:
+    spec:
+      containers:
+        - name: kafka-console
+          env:
+            - {name: CONSOLE_CLICKHOUSE_URL, value: "https://clickhouse.clickhouse.svc.cluster.local:8443"}
+            # The single servers, for the rows per replica. These names are the operator's;
+            # everything else goes through the Service.
+            - name: CONSOLE_CLICKHOUSE_REPLICAS
+              value: >-
+                https://clickhouse-clickhouse-0-0-0.clickhouse-clickhouse-headless.clickhouse.svc.cluster.local:8443,
+                https://clickhouse-clickhouse-0-1-0.clickhouse-clickhouse-headless.clickhouse.svc.cluster.local:8443
+            - {name: CONSOLE_CLICKHOUSE_CA, value: /etc/archistrate/platform-ca/ca.crt}
+            - name: CONSOLE_CLICKHOUSE_USER
+              valueFrom: {secretKeyRef: {name: clickhouse-console, key: username}}
+            - name: CONSOLE_CLICKHOUSE_PASSWORD
+              valueFrom: {secretKeyRef: {name: clickhouse-console, key: password}}
+          volumeMounts:
+            - {name: platform-ca, mountPath: /etc/archistrate/platform-ca, readOnly: true}
+      volumes:
+        - {name: platform-ca, configMap: {name: platform-ca-bundle}}

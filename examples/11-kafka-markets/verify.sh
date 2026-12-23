@@ -61,6 +61,12 @@
 # late events the batch job's bars equal the stream's; after 10% late events,
 # batch - stream is exactly Spark's numRowsDroppedByWatermark, every bar
 # explained (S1). The runs are audited; both specs go back to the Git defaults.
+#
+# K.7a (ClickHouse, if deployed with it): the example's tables exist and the
+# read-only user can't create any; both replicas get the rows of both paths within
+# seconds; each table has exactly the auditor's records, no duplicate and no hole,
+# also after ch-sink was killed with open batches; a paused ch-sink keeps its
+# partitions while the Kafka engine goes on. Without ClickHouse: no page, no panel.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -149,7 +155,7 @@ check "the 8 lab consumers (lab-consumer-0 … -7) are ready" lab_consumers_read
 check "kafka-console and its oauth2-proxy are ready" console_ready
 check "the Strimzi cluster CA was copied into $EX_NAMESPACE by ESO" ca_copied
 check "10 KafkaTopics are Ready" crs_ready kafkatopics 10
-check "7 KafkaUsers are Ready" crs_ready kafkausers 7
+check "8 KafkaUsers are Ready" crs_ready kafkausers 8
 check "RustFS bucket $BUCKET and the ${#RUSTFS_SAS[@]} ServiceAccount policies exist" rustfs_present
 check "the schema fixtures pass and fail as labelled" quiet_lab lab schemas
 check "offsets advance on every partition of $T and $Q (as $(client_id lab))" \
@@ -916,6 +922,117 @@ check "admin: resuming the auditor audits again" auditor_resumes
 check "admin: an auditor view reset rebuilds from the start of the simulated day, still clean" auditor_view_reset
 check "admin: lake-sink and the auditor reset to the Git defaults (the sink's needs the confirmation)" consumers_reset
 check "every Lab change of lake-sink and the auditor is in $AUDIT (ok, denied, error)" consumers_audited
+
+ex_log "ClickHouse (K.7a): two ingestion paths, one table each"
+CH_LAB=/lab/ch-sink
+ch_deployed() { kubectl -n "$EX_NAMESPACE" get statefulset ch-sink >/dev/null 2>&1; }
+ch_absent() { # deployed without the tier: the page is a 404, the Lab has no ch-sink panel
+  api_status viewer /clickhouse 404 \
+    && api viewer /me '.clickhouse == false' >/dev/null \
+    && api viewer /lab '[.components[].name] | index("ch-sink") == null' >/dev/null
+}
+ch_ready() {
+  [[ "$(kubectl -n "$EX_NAMESPACE" get statefulset ch-sink -o jsonpath='{.status.readyReplicas}')" == 1 ]] \
+    && tracked apps StatefulSet statefulsets ch-sink
+}
+ch_tables() {
+  local out
+  out="$(ch_schema list)" || { printf '%s\n' "$out" >&2; return 1; }
+  printf '%s\n' "$out" >&2
+  [[ "$(grep -c '^ *table ' <<<"$out")" == 9 ]]
+}
+ch_reader_refused() { # the console's user may only SELECT
+  local out
+  if out="$(ch_schema apply clickhouse-console)"; then return 1; fi
+  printf '%s\n' "$out" | tail -n 1 | cut -c1-300 >&2
+  grep -q 'ACCESS_DENIED' <<<"$out"
+}
+ch_view_line() { jq -c '{replicas: [.replicas[] | {name, error, tables: [.tables[] | {table, rows, newest_age_ms}]}], latency, errors}' <<<"$1"; }
+ch_replicas_fresh() { # both replicas, both tables, a record younger than 30 s (a simulated night has none: wait for the day)
+  local deadline=$((SECONDS + 600)) v=""
+  while (( SECONDS < deadline )); do
+    v="$(api viewer /clickhouse 2>/dev/null)" && jq -e '(.replicas | length) == 2
+        and all(.replicas[]; .error == null and (.tables | length) == 2
+          and all(.tables[]; .rows > 0 and .newest_age_ms != null and .newest_age_ms < 30000))
+        and (.latency | length) == 2 and all(.latency[]; .records > 0 and .p99_ms < 30000)
+        and (.bars | length) > 0 and all(.bars[]; .low <= .open and .open <= .high and .low <= .close and .close <= .high)' \
+        <<<"$v" >/dev/null && { printf '    %s\n' "$(ch_view_line "$v")" >&2; return 0; }
+    sleep 5
+  done
+  printf '    not reached in 600 s: %s\n' "$(ch_view_line "$v" 2>/dev/null)" >&2
+  return 1
+}
+ch_rec_line() { jq -c '[.paths[] | {table, state, as_of, duplicates, missing, rows: ([.partitions[].rows] | add)}]' <<<"$1"; }
+ch_equal() { # [offsets JSON: partition -> offset the comparison has to reach]: each table = the auditor's records
+  # A night (5 minutes without records) can hold back the last batches.
+  local past="${1:-null}" deadline=$((SECONDS + 720)) r=""
+  while (( SECONDS < deadline )); do
+    r="$(api viewer /clickhouse/reconcile 2>/dev/null)" && jq -e --argjson past "$past" '(.paths | length) == 2
+        and all(.paths[]; .state == "equal" and (.partitions | length) == 6
+          and all(.partitions[]; .rows > 0 and .last >= (($past // {})[.partition | tostring] // 0)))' <<<"$r" >/dev/null && {
+      printf '    %s\n' "$(ch_rec_line "$r")" >&2
+      return 0
+    }
+    # A difference is final only for the Kafka engine: at-least-once, so report it and go on waiting.
+    sleep 10
+  done
+  printf '    not equal in 720 s: %s\n' "$(ch_rec_line "$r" 2>/dev/null)" >&2
+  return 1
+}
+ch_group() { api viewer /groups/ex11.ch-sink; }
+ch_log_ends() { ch_group | jq -c '[.partitions[] | {key: (.partition | tostring), value: .log_end}] | from_entries'; }
+ch_sink_crash_recovers() { # killed with open batches: the replay sends the same tokens, so no row twice
+  local uid ends deadline
+  uid="$(kubectl -n "$EX_NAMESPACE" get pod ch-sink-0 -o jsonpath='{.metadata.uid}')" || return 1
+  ex11_kill_pod ch-sink-0 || return 1
+  deadline=$((SECONDS + 180))
+  until [[ "$(kubectl -n "$EX_NAMESPACE" get pod ch-sink-0 -o jsonpath='{.metadata.uid} {.status.containerStatuses[0].ready}' 2>/dev/null)" =~ ^[a-z0-9-]+\ true$ ]] \
+    && [[ "$(kubectl -n "$EX_NAMESPACE" get pod ch-sink-0 -o jsonpath='{.metadata.uid}')" != "$uid" ]]; do
+    (( SECONDS < deadline )) || { printf '    ch-sink-0 not back in 180 s\n' >&2; return 1; }
+    sleep 3
+  done
+  ends="$(ch_log_ends)" && ch_equal "$ends"
+}
+ch_engine_group() {
+  api viewer "/groups/$CH_GROUP" '(.group.members | length) == 2 and (.partitions | length) == 6' >/dev/null
+}
+ch_pause_is_its_own() { # ch-sink's commits freeze, the Kafka engine's go on
+  local a b ea eb
+  local committed='[.partitions[].committed] | add'
+  sends admin 200 PATCH "$CH_LAB" '{"spec":{"running":false}}' '.disruptive == []' \
+    && comp_until ch-sink 30 '.instances[0].phase == "paused" and .instances[0].consumer.paused and '"$SYNCED" || return 1
+  sleep 10
+  a="$(ch_group | jq "$committed")" && ea="$(api viewer "/groups/$CH_GROUP" "$committed")" || return 1
+  local deadline=$((SECONDS + 420)) # spans a night
+  while (( SECONDS < deadline )); do
+    sleep 15
+    b="$(ch_group | jq "$committed")" && eb="$(api viewer "/groups/$CH_GROUP" "$committed")" || return 1
+    (( eb > ea )) && break
+  done
+  printf '    paused: ch-sink committed %s -> %s, the Kafka engine %s -> %s\n' "$a" "$b" "$ea" "$eb" >&2
+  (( b == a && eb > ea )) && ch_group | jq -e '(.group.members | length) == 1' >/dev/null
+}
+ch_resumes_equal() {
+  local ends
+  ends="$(ch_log_ends)" || return 1
+  sends admin 200 DELETE "$CH_LAB" '{}' '.reset' \
+    && comp_until ch-sink 30 '.control.reset and .instances[0].phase == "running" and .instances[0].effective == .defaults and '"$SYNCED" \
+    && ch_equal "$ends"
+}
+if ch_deployed; then
+  check "ch-sink-0 is ready and tracked by $EX_APP" ch_ready
+  check "the 9 tables and views exist in ClickHouse database ex11_markets" ch_tables
+  check "the console's ClickHouse user can't create a table (ACCESS_DENIED)" ch_reader_refused
+  check "viewer: the Kafka engine's group $CH_GROUP has a member per replica and 6 partitions" ch_engine_group
+  check "viewer: both replicas have both paths' rows within 30 s of being produced, and the bars hold" ch_replicas_fresh
+  check "viewer: each path's table has exactly the auditor's records (no duplicate, nothing missing)" ch_equal
+  check "ch-sink killed with open batches (kill -9): the replay inserts nothing twice" ch_sink_crash_recovers
+  check "viewer: pausing ch-sink is refused (403)" sends viewer 403 PATCH "$CH_LAB" '{"spec":{"running":false}}'
+  check "admin: pausing ch-sink freezes its table only; the Kafka engine goes on" ch_pause_is_its_own
+  check "admin: ch-sink reset to the Git defaults drains its lag, and both tables are equal again" ch_resumes_equal
+else
+  check "deployed without ClickHouse: no page (404), no ch-sink in the Lab" ch_absent
+fi
 check "after all of it the lake is still clean" lake_lands
 check "after all of it the auditor is still clean" auditor_clean
 

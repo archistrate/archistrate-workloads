@@ -13,6 +13,15 @@ pub const STATE: &str = "ex11.lab.state.v1";
 pub const AUDIT: &str = "ex11.lab.audit.v1";
 pub const EVENTS: &str = "ex11.lab.events.v1";
 
+/// The consumer group of ClickHouse's Kafka engine (DESIGN §7.6). The platform's
+/// grant fixes the name, so it is the example's one group outside [`PREFIX`].
+pub const CLICKHOUSE_GROUP: &str = "clickhouse.ex11_markets";
+
+/// Whether a consumer group belongs to the example.
+pub fn is_own_group(id: &str) -> bool {
+    id.starts_with(PREFIX) || id == CLICKHOUSE_GROUP
+}
+
 /// The DLQ of a source topic (workloads ADR 0003, decision 10).
 pub fn dlq(topic: &str) -> String {
     format!("{topic}.dlq")

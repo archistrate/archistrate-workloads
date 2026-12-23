@@ -1,0 +1,8 @@
+{
+  "component": "ch-sink",
+  "kind": "spec",
+  "generation": 2,
+  "updated_at": "2026-12-22T18:00:00.000000Z",
+  "updated_by": "ex-11-kafka-markets-admin",
+  "spec": {"quotes": true}
+}

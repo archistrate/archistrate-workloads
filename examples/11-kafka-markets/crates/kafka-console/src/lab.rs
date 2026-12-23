@@ -32,9 +32,10 @@ use anyhow::{Context, Result};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use ex11_common::control::{
-    AuditorKnobs, AuditorSpec, ControlKind, ControlRecord, GENERATION_HEADER, LabConsumerKnobs,
-    LabConsumerSpec, LakeSinkKnobs, LakeSinkSpec, MarketSimSpec, RunSpec, RunState, SparkBarsKnobs,
-    SparkBarsSpec, StateBody, StateRecord, Status, header_generation, keys,
+    AuditorKnobs, AuditorSpec, ChSinkKnobs, ChSinkSpec, ControlKind, ControlRecord,
+    GENERATION_HEADER, LabConsumerKnobs, LabConsumerSpec, LakeSinkKnobs, LakeSinkSpec,
+    MarketSimSpec, RunSpec, RunState, SparkBarsKnobs, SparkBarsSpec, StateBody, StateRecord,
+    Status, header_generation, keys,
 };
 use ex11_common::events::LabEvent;
 use ex11_common::kafka::KafkaEnv;
@@ -103,6 +104,12 @@ fn lake_sink_desired(spec: &Value) -> Result<Value, String> {
     serde_json::to_value(knobs).map_err(|e| e.to_string())
 }
 
+fn ch_sink_desired(spec: &Value) -> Result<Value, String> {
+    let spec: ChSinkSpec = serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?;
+    let knobs = ChSinkKnobs::default().apply(&spec)?;
+    serde_json::to_value(knobs).map_err(|e| e.to_string())
+}
+
 fn lab_consumer_desired(spec: &Value) -> Result<Value, String> {
     let spec: LabConsumerSpec = serde_json::from_value(spec.clone()).map_err(|e| e.to_string())?;
     let knobs = LabConsumerKnobs::default().apply(&spec)?;
@@ -124,7 +131,10 @@ fn spark_bars_desired(spec: &Value) -> Result<Value, String> {
     serde_json::to_value(knobs).map_err(|e| e.to_string())
 }
 
-/// The lab's components (K.3b: the producer; K.4a: lake-sink and the auditor; K.4b: the lab consumers; K.5a: the Spark bars stream).
+/// Runs only with the platform's ClickHouse tier.
+const CH_SINK: &str = "ch-sink";
+
+/// The lab's components (K.3b: the producer; K.4a: lake-sink and the auditor; K.4b: the lab consumers; K.5a: the Spark bars stream; K.7a: ch-sink).
 pub fn components() -> Vec<Component> {
     let defaults = market_sim::config::Config::defaults().knobs;
     let burst = (defaults.rate * 10.0).min(2000.0);
@@ -230,6 +240,37 @@ pub fn components() -> Vec<Component> {
                 },
             ],
             desired: lake_sink_desired,
+            instances: 0,
+        },
+        Component {
+            name: CH_SINK,
+            title: "Consumer: ch-sink",
+            role: "consumer",
+            schema_def: "ch_sink_spec",
+            defaults: serde_json::to_value(ChSinkKnobs::default()).unwrap_or_default(),
+            applies: BTreeMap::from([
+                ("max_records", NEXT_BATCH),
+                ("rotate_s", NEXT_BATCH),
+                ("group_protocol", REBUILDS),
+                ("assignor", REBUILDS),
+            ]),
+            // As for lake-sink: a replay across the change cuts other batches, whose tokens
+            // ClickHouse doesn't know, so their rows are inserted twice.
+            disruptive: &["max_records", "rotate_s"],
+            presets: vec![
+                Preset {
+                    name: "default",
+                    description: "batch and insert settings back to the Git defaults",
+                    patch: json!({"max_records": null, "rotate_s": null,
+                                  "insert_delay_ms": null, "insert_queue": null}),
+                },
+                Preset {
+                    name: "slow-database",
+                    description: "5 s per INSERT and a queue of 2: backpressure pauses the sink",
+                    patch: json!({"insert_delay_ms": 5000, "insert_queue": 2}),
+                },
+            ],
+            desired: ch_sink_desired,
             instances: 0,
         },
         Component {
@@ -428,9 +469,11 @@ pub struct Lab {
 }
 
 impl Lab {
-    pub fn new() -> Result<Self> {
+    pub fn new(clickhouse: bool) -> Result<Self> {
+        let mut components = components();
+        components.retain(|c| clickhouse || c.name != CH_SINK);
         Ok(Self {
-            components: components(),
+            components,
             view: RwLock::default(),
             timeline: RwLock::default(),
             write: tokio::sync::Mutex::new(()),
@@ -1807,7 +1850,7 @@ mod tests {
 
     #[test]
     fn generations_survive_a_tombstone_and_follow_observed_ones() {
-        let lab = Lab::new().unwrap();
+        let lab = Lab::new(true).unwrap();
         assert_eq!(lab.next_generation("market-sim"), 0);
         let rec = |g: u64| {
             serde_json::to_vec(&json!({"component": "market-sim", "kind": "spec", "generation": g,
@@ -1839,7 +1882,7 @@ mod tests {
 
     #[test]
     fn lab_consumer_instances_share_one_generation_sequence() {
-        let lab = Lab::new().unwrap();
+        let lab = Lab::new(true).unwrap();
         let rec = |g: u64, spec: Value| {
             serde_json::to_vec(
                 &json!({"component": "lab-consumer", "kind": "spec", "generation": g,
@@ -1940,7 +1983,7 @@ mod tests {
 
     #[test]
     fn runs_track_their_record_and_progress() {
-        let lab = Lab::new().unwrap();
+        let lab = Lab::new(true).unwrap();
         assert!(run_id_ok("g6-20261221t180000z") && !run_id_ok("G6") && !run_id_ok(""));
         let rec = serde_json::to_vec(
             &json!({"component": "market-sim", "kind": "run", "generation": 0,

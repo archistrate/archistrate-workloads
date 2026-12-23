@@ -15,6 +15,7 @@
 //! | `CONSOLE_SCRATCH_BUDGET_MIB` | Σ partitions × retention.bytes of all scratch topics (default 64, at most 256) |
 //! | `CONSOLE_LAKE_GROUP` | lake-sink's consumer group (default `ex11.lake-sink`) |
 //! | `CONSOLE_AUDITOR_URL` | market-auditor's base URL (default `http://market-auditor:8080`) |
+//! | `CONSOLE_CLICKHOUSE_*` | ClickHouse (`clickhouse.rs`); without its URL there is no ClickHouse page and no ch-sink panel |
 //! | `AWS_*`, `EX11_S3_*` | the lake's S3 (`ex11_common::s3`; web identity on kind) |
 //! | `EX11_HTTPS_EXTRA_CA` | `:`-separated PEM files also trusted for HTTPS (kind: the gateway CA) |
 //! | `EX11_KAFKA_*`, `EX11_OIDC_*` | the BFF's Kafka identity (`ex11_common::kafka`) |
@@ -24,6 +25,7 @@ mod api;
 mod audit;
 mod auth;
 mod browse;
+mod clickhouse;
 mod groups;
 mod kafka;
 mod kube;
@@ -148,6 +150,7 @@ async fn main() -> Result<()> {
             http.clone(),
         ),
     };
+    let clickhouse = clickhouse::ClickHouse::from_env()?;
     let shutting_down = Arc::new(AtomicBool::new(false));
     let state = Arc::new(api::AppState {
         verifier: auth::TokenVerifier::new(
@@ -165,10 +168,11 @@ async fn main() -> Result<()> {
         shutting_down: shutting_down.clone(),
         auditor: audit::Auditor::new(audit::producer(&kafka_env)?),
         scratch_budget: scratch_budget_mib << 20,
-        lab: Arc::new(lab::Lab::new()?),
+        lab: Arc::new(lab::Lab::new(clickhouse.is_some())?),
         lake,
         spark,
         reports: reconcile::Reports::default(),
+        clickhouse,
     });
     lab::spawn_reader(state.lab.clone(), kafka_env.clone());
     tracing::info!(
@@ -251,6 +255,8 @@ async fn main() -> Result<()> {
         .route("/lake/coverage", get(lake::coverage))
         .route("/lake/object", get(lake::object))
         .route("/lake/iceberg", get(spark::iceberg))
+        .route("/clickhouse", get(clickhouse::view))
+        .route("/clickhouse/reconcile", get(clickhouse::reconcile))
         .route("/auditor/report", get(lake::auditor_report))
         .fallback(|| async {
             (

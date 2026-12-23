@@ -1,6 +1,7 @@
 import type { User } from "./api.ts";
 import { Acls, Schema } from "./acls.tsx";
 import { AUDIT_TOPIC, MeContext } from "./admin.tsx";
+import { ClickHouse } from "./clickhouse.tsx";
 import { Status } from "./components.tsx";
 import { Group, Groups } from "./groups.tsx";
 import { useApi } from "./hooks.ts";
@@ -24,6 +25,7 @@ function Page({ route, query }: { route: string[]; query: URLSearchParams }) {
   if (a === "schemas" && b !== undefined) return <Schema name={b} />;
   if (a === "lab") return <Lab />;
   if (a === "lake") return <Lake query={query} />;
+  if (a === "clickhouse") return <ClickHouse />;
   return <Overview />;
 }
 
@@ -48,6 +50,7 @@ export function App() {
           {sub("groups", "Groups")}
           {sub("acls", "ACLs")}
           {sub("lake", "Lake")}
+          {me.data?.clickhouse && sub("clickhouse", "ClickHouse")}
           <a className="sub" href={href("topics", AUDIT_TOPIC, "messages")}>
             Audit
           </a>

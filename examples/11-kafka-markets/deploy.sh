@@ -3,7 +3,9 @@
 # harness; K.2: the Kafka console behind oauth2-proxy, its login client and
 # three throwaway users: viewer, admin, nobody; K.5a: the Spark identity and the
 # Iceberg namespace lakehouse.ex11_markets in Polaris; the console starts the
-# Spark bars stream itself, from the Lab). Idempotent. Overrides, written as the first control record:
+# Spark bars stream itself, from the Lab; K.7a: the ClickHouse tables and ch-sink,
+# if the platform has granted the example its database there; EX11_CLICKHOUSE=0
+# leaves them out and =1 insists on them). Idempotent. Overrides, written as the first control record:
 #   EX11_UNIVERSE (22-1000, ★100)  EX11_SPEED (1-60, ★10)  EX11_RATE (1-2000, ★200)  EX11_SEED (★42)
 # Re-running resets market-sim's spec to the Git defaults plus these overrides.
 set -euo pipefail
@@ -43,6 +45,15 @@ ex_kafka_ca_secret "$JOB_CA_SECRET"
 spec="$(control_spec)"
 lab console-bff control --component market-sim --spec "$spec" --by "deploy.sh" >&2 \
   || ex_die "writing the control record failed (job log above)."
+
+if clickhouse_wanted; then
+  ex_log "ClickHouse: credentials (ESO), then the tables and views of database ex11_markets"
+  ch_credentials_apply || ex_die "the ClickHouse credentials were not copied into $EX_NAMESPACE."
+  ch_schema_apply || ex_die "creating the ClickHouse tables failed (job log above). EX11_CLICKHOUSE=0 deploys without them."
+  EX_APP_COMPONENTS+=(clickhouse)
+else
+  ex_ok "without ClickHouse (EX11_CLICKHOUSE=$EX11_CLICKHOUSE): no ch-sink and no ClickHouse page"
+fi
 
 ex_app_apply
 ex_app_wait 600

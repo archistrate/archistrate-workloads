@@ -26,7 +26,7 @@ ex_init "$(dirname "${BASH_SOURCE[0]}")"
 # <client>-oidc-client in `keycloak` (the CR's secretRef) and in Secret
 # kafka-client-<component> here (client-id, client-secret). deploy.sh generates
 # them; nothing is committed.
-COMPONENTS=(market-sim console-bff auditor lab lake-sink lab-consumer spark)
+COMPONENTS=(market-sim console-bff auditor lab lake-sink lab-consumer spark ch-sink)
 client_id() { printf '%s-%s' "$EX_APP" "$1"; }
 kc_secret() { printf '%s-oidc-client' "$(client_id "$1")"; }
 ns_secret() { printf 'kafka-client-%s' "$1"; }
@@ -53,6 +53,109 @@ ICEBERG_NAMESPACE="ex11_markets"
 POLARIS_GRANTS=("writer:rw spark" "reader:ro console-bff")
 # The Spark bars stream: the console creates it with this name and label (K.5a).
 SPARK_APP="ex11-bars-stream"
+
+# ---- ClickHouse (K.7a, DESIGN §7.6), optional ----------------------------------
+# The platform owns the database, its three users and the Kafka collection (its
+# ADR 0010); the example owns the tables and views. EX11_CLICKHOUSE: auto (★: on
+# when the platform has granted it), 0 (off) or 1 (required).
+: "${EX11_CLICKHOUSE:=auto}"
+CH_NAMESPACE="clickhouse"
+CH_GRANT_SECRET="clickhouse-user-ex11-markets"
+CH_CREDENTIALS_FILE="$EX_DIR/clickhouse/credentials.yaml"
+CH_SECRETS=(clickhouse-owner clickhouse-ch-sink clickhouse-console)
+# The Kafka engine's group. The grant fixes its name, so the prefix ex11. doesn't cover it.
+CH_GROUP="clickhouse.ex11_markets"
+
+clickhouse_granted() {
+  kubectl -n "$CH_NAMESPACE" get secret "$CH_GRANT_SECRET" >/dev/null 2>&1
+}
+
+# clickhouse_wanted: deploy with ClickHouse?
+clickhouse_wanted() {
+  case "$EX11_CLICKHOUSE" in
+    0) return 1 ;;
+    1) clickhouse_granted || ex_die "EX11_CLICKHOUSE=1, but Secret $CH_NAMESPACE/$CH_GRANT_SECRET doesn't exist: the ClickHouse tier or its grant for this example is missing." ;;
+    auto) clickhouse_granted ;;
+    *) ex_die "EX11_CLICKHOUSE must be auto, 0 or 1 (got '$EX11_CLICKHOUSE')." ;;
+  esac
+}
+
+# ch_credentials_apply: the three users' Secrets, through ESO.
+ch_credentials_apply() {
+  local deadline=$((SECONDS + 120)) s
+  kubectl apply -f "$CH_CREDENTIALS_FILE" >/dev/null || return 1
+  for s in "${CH_SECRETS[@]}"; do
+    until kubectl -n "$EX_NAMESPACE" get secret "$s" >/dev/null 2>&1; do
+      (( SECONDS < deadline )) || { printf '    Secret %s was not copied from %s\n' "$s" "$CH_NAMESPACE" >&2; return 1; }
+      sleep 2
+    done
+  done
+}
+
+# ch_schema <apply|drop|list> [secret]: run `ch-sink schema` once as a Job, as the user in
+# [secret] (★ clickhouse-owner). Its log goes to stdout; returns its exit code.
+ch_schema() {
+  local action="$1" secret="${2:-clickhouse-owner}" image job deadline phase="" code
+  image="$(services_image)" || { echo "    the services image is not pinned" >&2; return 2; }
+  job="ex11-clickhouse-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
+  kubectl apply -f - >/dev/null <<EOF || return 2
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: $job
+  namespace: $EX_NAMESPACE
+  labels: {$EX_NAME_LABEL: "$EX_NAME", app.kubernetes.io/name: ex11-clickhouse}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 600
+  activeDeadlineSeconds: 180
+  template:
+    metadata:
+      labels: {$EX_NAME_LABEL: "$EX_NAME", app.kubernetes.io/name: ex11-clickhouse}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: job
+          image: $image
+          command: ["/usr/local/bin/ch-sink", "schema", "$action"]
+          env:
+            - {name: EX11_CH_URL, value: "https://clickhouse.$CH_NAMESPACE.svc.cluster.local:8443"}
+            - {name: EX11_CH_CA, value: /etc/archistrate/platform-ca/ca.crt}
+            - {name: EX11_CH_USER, valueFrom: {secretKeyRef: {name: $secret, key: username}}}
+            - {name: EX11_CH_PASSWORD, valueFrom: {secretKeyRef: {name: $secret, key: password}}}
+            - {name: EX11_CH_KAFKA_COLLECTION, valueFrom: {secretKeyRef: {name: clickhouse-owner, key: kafka-collection}}}
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {cpu: 500m, memory: 128Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+          volumeMounts:
+            - {name: platform-ca, mountPath: /etc/archistrate/platform-ca, readOnly: true}
+      volumes:
+        - {name: platform-ca, configMap: {name: platform-ca-bundle}}
+EOF
+  deadline=$((SECONDS + 240))
+  while (( SECONDS < deadline )); do
+    phase="$(kubectl -n "$EX_NAMESPACE" get pods -l "job-name=$job" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)"
+    [[ "$phase" == Succeeded || "$phase" == Failed ]] && break
+    sleep 2
+  done
+  kubectl -n "$EX_NAMESPACE" logs "job/$job" 2>/dev/null | sed 's/^/    /' || true
+  code="$(kubectl -n "$EX_NAMESPACE" get pods -l "job-name=$job" \
+    -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.exitCode}' 2>/dev/null || true)"
+  kubectl -n "$EX_NAMESPACE" delete job "$job" --cascade=foreground --wait=true --timeout=60s >/dev/null 2>&1 || true
+  [[ -n "$code" ]] || { echo "    job $job did not finish (phase ${phase:-unknown})" >&2; return 2; }
+  return "$code"
+}
+
+# ch_schema_apply: retried, because a new grant's Kafka collection reaches the servers within ~2 minutes.
+ch_schema_apply() {
+  local out deadline=$((SECONDS + 240))
+  until out="$(ch_schema apply)"; do
+    (( SECONDS < deadline )) || { printf '%s\n' "$out" >&2; return 1; }
+    sleep 15
+  done
+  printf '%s\n' "$out" >&2
+}
 
 # pinned_image <repo>: the pinned image (repo@digest) from manifests/kustomization.yaml.
 pinned_image() {

@@ -1,0 +1,99 @@
+# ch-sink: Kafka → ClickHouse (DESIGN §7.6), the example's own consumer next to
+# ClickHouse's Kafka engine. A StatefulSet, as lake-sink: the pod name is its
+# static group membership and its state key. Kafka: OAUTHBEARER as client
+# ex-11-kafka-markets-ch-sink (Secret kafka-client-ch-sink). ClickHouse: SQL user
+# ex11_markets_ch_sink, which may only INSERT into trades_consumer (Secret
+# clickhouse-ch-sink, ../../clickhouse/credentials.yaml), over TLS with the platform CA.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ch-sink
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ch-sink
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: ch-sink
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: ch-sink
+spec:
+  serviceName: ch-sink
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ch-sink
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ch-sink
+        app.kubernetes.io/part-of: ex-11-kafka-markets
+        ex11.lab/metrics: "true"
+    spec:
+      serviceAccountName: ch-sink
+      automountServiceAccountToken: false
+      # SIGTERM: drop the open batches, finish the queued inserts, commit (≤ 20 s).
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: ch-sink
+          image: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
+          command: ["/usr/local/bin/ch-sink"]
+          env:
+            - name: EX11_INSTANCE
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: EX11_LOG_FORMAT, value: json}
+            - {name: EX11_HTTP_ADDR, value: "0.0.0.0:8080"}
+            - {name: EX11_KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9096"}
+            - {name: EX11_KAFKA_CA, value: /etc/ex11/kafka-ca/ca.crt}
+            - name: EX11_OIDC_TOKEN_ENDPOINT
+              value: https://iam.kind.archistrate.dev/realms/platform/protocol/openid-connect/token
+            - {name: EX11_HTTPS_EXTRA_CA, value: /etc/archistrate/gateway-ca/ca.crt}
+            - name: EX11_OIDC_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: kafka-client-ch-sink, key: client-id}}
+            - name: EX11_OIDC_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: kafka-client-ch-sink, key: client-secret}}
+            - {name: EX11_CH_URL, value: "https://clickhouse.clickhouse.svc.cluster.local:8443"}
+            - {name: EX11_CH_CA, value: /etc/archistrate/platform-ca/ca.crt}
+            - name: EX11_CH_USER
+              valueFrom: {secretKeyRef: {name: clickhouse-ch-sink, key: username}}
+            - name: EX11_CH_PASSWORD
+              valueFrom: {secretKeyRef: {name: clickhouse-ch-sink, key: password}}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka-ca, mountPath: /etc/ex11/kafka-ca, readOnly: true}
+            - {name: gateway-ca, mountPath: /etc/archistrate/gateway-ca, readOnly: true}
+            - {name: platform-ca, mountPath: /etc/archistrate/platform-ca, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: kafka-ca, secret: {secretName: kafka-cluster-ca}}
+        - {name: gateway-ca, configMap: {name: kind-gateway-ca, optional: true}}
+        - {name: platform-ca, configMap: {name: platform-ca-bundle}}

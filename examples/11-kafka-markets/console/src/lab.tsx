@@ -431,6 +431,13 @@ function ComponentPanel({
               What it wrote is on the <a href="#/lake">Lake</a> page.
             </>
           )}
+          {c.name === "ch-sink" && (
+            <>
+              {" "}
+              What it wrote is on the <a href="#/clickhouse">ClickHouse</a> page. Its poison records are only counted:
+              lake-sink writes them to the DLQ.
+            </>
+          )}
         </p>
       )}
       {inst?.consumer && <ConsumerDetails cs={inst.consumer} />}

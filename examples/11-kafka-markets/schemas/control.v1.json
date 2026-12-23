@@ -27,6 +27,10 @@
       "then": {"properties": {"kind": {"const": "spec"}, "spec": {"$ref": "#/$defs/lake_sink_spec"}}}
     },
     {
+      "if": {"required": ["component"], "properties": {"component": {"const": "ch-sink"}}},
+      "then": {"properties": {"kind": {"const": "spec"}, "spec": {"$ref": "#/$defs/ch_sink_spec"}}}
+    },
+    {
       "if": {"required": ["component"], "properties": {"component": {"const": "auditor"}}},
       "then": {"properties": {"kind": {"const": "spec"}, "spec": {"$ref": "#/$defs/auditor_spec"}}}
     },
@@ -135,6 +139,26 @@
                          "description": "Closed batches waiting for upload. When it is full the sink pauses its partitions (backpressure) until it drains."},
         "quotes": {"type": "boolean", "title": "Sink quotes too",
                    "description": "Trades always; quotes are opt-in (about 3x the rows)."},
+        "group_protocol": {"enum": ["classic", "consumer"], "title": "Group protocol",
+                           "description": "classic, or KIP-848's consumer protocol (the broker assigns; the assignor below is ignored)."},
+        "assignor": {"enum": ["cooperative-sticky", "range", "roundrobin"], "title": "Assignor",
+                     "description": "partition.assignment.strategy of the classic protocol."}
+      }
+    },
+    "ch_sink_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "running": {"type": "boolean", "title": "Consuming",
+                    "description": "false = pause() every assigned partition: the sink stays in its group (no rebalance) and its lag grows. Not a stop."},
+        "max_records": {"type": "integer", "minimum": 100, "maximum": 100000, "title": "Batch size (offsets)",
+                        "description": "A batch closes at the first record whose offset reaches first + max_records. One batch = one INSERT."},
+        "rotate_s": {"type": "integer", "minimum": 1, "maximum": 3600, "title": "Rotation (s)",
+                     "description": "A batch also closes at the first record whose timestamp crosses a rotate_s boundary: record time, never wall clock, so a replay rebuilds the same batches and the same deduplication tokens."},
+        "insert_delay_ms": {"type": "integer", "minimum": 0, "maximum": 60000, "title": "Insert delay (ms)",
+                            "description": "A sleep before each INSERT: a slow database."},
+        "insert_queue": {"type": "integer", "minimum": 1, "maximum": 16, "title": "Insert queue",
+                         "description": "Closed batches waiting for their INSERT. When it is full the sink pauses its partitions (backpressure) until it drains."},
         "group_protocol": {"enum": ["classic", "consumer"], "title": "Group protocol",
                            "description": "classic, or KIP-848's consumer protocol (the broker assigns; the assignor below is ignored)."},
         "assignor": {"enum": ["cooperative-sticky", "range", "roundrobin"], "title": "Assignor",

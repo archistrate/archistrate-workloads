@@ -3,12 +3,12 @@
 #   kafka-console-oauth2-proxy :4180 <- kgateway-system (the edge route)
 #   kafka-console              :8080 <- kafka-console-oauth2-proxy only
 #   market-auditor             :8080 <- kafka-console (/report) and Prometheus
-#   lake-sink, lab-consumer-*  :8080 <- Prometheus
+#   lake-sink, ch-sink, lab-consumer-*  :8080 <- Prometheus
 #   Spark driver + executors   any port <- each other (RPC, block manager, shuffle;
 #                              the pods the console's SparkApplication creates,
 #                              label ex11.lab/spark=true; K.5a)
 #   Spark driver               :8090 <- kafka-console (the job's progress endpoint)
-# Egress stays open: Kafka, Keycloak, RustFS and Prometheus admit this
+# Egress stays open: Kafka, Keycloak, RustFS, ClickHouse and Prometheus admit this
 # namespace by name (platform ADR 0010) and authorize per identity.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

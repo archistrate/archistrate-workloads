@@ -396,6 +396,7 @@ fn report(shared: &Shared) -> Value {
             "from_day_start": a.start.from_day_start.values().filter(|v| **v).count(),
         },
         "topics": topics,
+        "offsets": a.offsets,
         "recent": a.recent,
     })
 }

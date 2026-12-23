@@ -1,0 +1,11 @@
+# What the example runs only with the platform's ClickHouse tier (K.7a). A
+# Component, so the parent's namespace, labels and image digests apply to it too.
+# deploy.sh adds it to the Application (source.kustomize.components) when the
+# platform has granted the example its database; ../kustomization.yaml doesn't
+# list it.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - ch-sink.yaml
+patches:
+  - path: kafka-console.yaml

@@ -299,6 +299,8 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | market-auditor (`market-auditor`) | `ex-11-kafka-markets-auditor` | OAUTHBEARER | Read, Describe: trades, quotes, bars, instruments (the day's start, K.4a), prefix `ex11.scratch.` (to audit a run). Read: control. Write: state | Group prefix `ex11.auditor`: Read |
 | Spark jobs (`spark`, from the Spark chart) | `ex-11-kafka-markets-spark` | OAuth-over-PLAIN | Read, Describe: trades, quotes, instruments, prefix `ex11.scratch.`. Write, Describe: bars. No DLQ write (K.5a: a poison trade parses to nulls and is dropped; lake-sink's DLQ keeps its bytes) | Group prefix `ex11.spark` (the source's `groupIdPrefix`): Read, Describe |
 | lab-consumer ×8 (`lab-consumer`) | `ex-11-kafka-markets-lab-consumer` | OAUTHBEARER | Read, Describe: prefix `ex11.markets.`, prefix `ex11.scratch.`. Write, Describe: prefix `ex11.scratch.` (consume-transform-produce output). Read: control. Read, Write: state (an instance reads its own status at start for a crash's marker; K.4b) | Group prefix `ex11.lab-consumer`: Read, Describe. TransactionalId prefix `ex11.lab-consumer`: Write, Describe |
+| ch-sink (`ch-sink`, K.7a) | `ex-11-kafka-markets-ch-sink` | OAUTHBEARER | Read, Describe: trades. Read: control. Write: state. No DLQ write: lake-sink already puts the topic's poison records there | Group prefix `ex11.ch-sink`: Read |
+| ClickHouse servers (the platform's) | `clickhouse` | OAUTHBEARER | Read, Describe: trades (platform grant, K.7a) | Group `clickhouse.ex11_markets`; the console BFF also has Read, Describe and Delete on it |
 | ex11-lab Jobs (`ex11-lab`) | `ex-11-kafka-markets-lab` | OAUTHBEARER | Read, Describe: prefix `ex11.`. Create, Write, Delete, Alter, AlterConfigs: prefix `ex11.scratch.` | Group prefix `ex11.lab`: Read, Delete. TransactionalId prefix `ex11.lab`: Write, Describe |
 
 * **Reader groups (found in K.1).** librdkafka's `assign()` needs a consumer-group handle, which looks up the group
@@ -546,8 +548,8 @@ status.
 
 ## 6. Control plane (D55)
 
-* `ex11.lab.control.v1` (compacted) holds the **spec**: key = component (`market-sim`, `lake-sink`, `auditor`,
-  `spark-bars`), value = `control.v1`: `generation`, `running`, `updated_by`, plus the
+* `ex11.lab.control.v1` (compacted) holds the **spec**: key = component (`market-sim`, `lake-sink`, `ch-sink`,
+  `auditor`, `spark-bars`), value = `control.v1`: `generation`, `running`, `updated_by`, plus the
   component's own fields (the §5.1 panels list them all; for `market-sim`: `universe`, `speed`, `rate`, `seed`,
   `delivery`, `acks`, `linger_ms`, `skew`, `late_pct`, `ooo_pct`, `poison_pct`, `partitioner`). `control.v1.json`
   is one schema with a sub-schema per component, shared by the Lab form, the BFF and the components. A tombstone
@@ -870,6 +872,72 @@ sink. D53 already named it; K.7 now builds it.
   tier (D51). `KafkaUser` `ex-11-kafka-markets-ch-sink`: Read trades, group `ex11.ch-sink`.
 * **Lab area.** It gets a start/pause panel like lake-sink's.
 
+**As built (K.7a: the Kafka engine and ch-sink; `KafkaConnect` and A3 are K.7b).**
+
+```
+                 ┌─► trades_queue (Kafka engine, a consumer per replica) ─► trades_kafka_engine ─► bars_1m
+ trades topic ───┤                                        └─► trades_kafka_errors (what it refused)
+                 └─► ch-sink ─► trades_consumer
+```
+
+* **Who owns what.** The platform owns the database `ex11_markets`, its three users and the Kafka collection (its
+  ADR 0010; `clickhouse/manifests/access/files/30-ex11-markets.sql`). The example owns the nine tables and views
+  ([schema.sql](crates/ch-sink/sql/schema.sql)). Teardown therefore empties the database but doesn't drop it.
+
+  | User | May | Used by |
+  |---|---|---|
+  | `ex11_markets` | tables and views in the database; the Kafka collection | the Jobs of `deploy.sh` and `teardown.sh` (`ch-sink schema apply`, `drop`) |
+  | `ex11_markets_ch_sink` | `INSERT` into `trades_consumer` | ch-sink |
+  | `ex11_markets_console` | `SELECT` | the console |
+
+* **Optional.** `deploy.sh` looks for the grant's Secret (`EX11_CLICKHOUSE=auto|0|1`). With it, it copies the
+  credentials (ESO), creates the tables and adds the kustomize Component `manifests/clickhouse` to the Application
+  (`source.kustomize.components`). A Component gets the parent's namespace, labels and image digests, which a second
+  overlay wouldn't. Without it nothing of ClickHouse is deployed; only the unused Kafka identity exists.
+* **One framework, two destinations.** lake-sink's consumer moved to `ex11_common::sink`. A `Destination` says how a
+  batch is encoded and written. lake-sink's event names, counters and metrics didn't change.
+* **ch-sink's batches are smaller:** ★ `rotate_s` 5 and `max_records` 10,000 (lake-sink: 300 and 50,000), so rows arrive
+  within seconds. That is about 1.2 INSERTs a second for 6 partitions. All six close at the same boundary, so
+  `insert_queue` is ★ 12: with lake-sink's 4, every rotation paused the consumer.
+* **A backlog costs INSERTs, not rows.** A replay cuts the same 5-second batches, one INSERT each, one after the other:
+  half an hour of backlog was about 2,400 INSERTs and took several minutes on an overloaded workstation. Adding
+  ClickHouse to a lab with hours of retained trades takes correspondingly longer.
+* **At the simulated night** (5 minutes without records) ch-sink's last batches stay open, as lake-sink's do, while the
+  Kafka engine flushes by wall clock.
+* **The deduplication window has to be set.** ClickHouse forgets a token after an hour by default, and a consumer that
+  crashed between INSERT and commit may be down for longer. `trades_consumer` keeps 10,000 tokens for 7 days, the
+  topic's retention.
+* **`async_insert` is off for these INSERTs.** The platform's profile turns it on, and the server would then merge
+  several batches into one insert.
+* **Changing the batch boundaries needs a typed confirmation**, as for lake-sink: a replay across the change cuts other
+  batches, with tokens ClickHouse doesn't know.
+* **Tables sorted by (partition, offset).** Their purpose is to compare the paths, and duplicates or holes per partition
+  are then a cheap in-order scan. They expire a day after the record's Kafka time, by whole partitions. The simulated
+  time can't say how old a row is.
+* **Bars add up per insert.** A block the Kafka engine delivers twice counts twice in volume, VWAP and `trade_count`;
+  open, high, low and close don't change.
+* **Exact reconciliation, on a moving stream.** The auditor's report now has, per partition, the first and last offset it
+  read and how many records and poison records were between them. A path's table is complete up to its group's committed
+  offset. So the console keeps the auditor's recent answers and compares each path with the newest one that its group has
+  committed past. A difference is then a finding, never a delay.
+* **Poison records.** The Kafka engine runs with `kafka_handle_error_mode = 'stream'`, else one bad record would stop it.
+  ch-sink only counts them.
+
+**Measured on a throwaway local kind cluster** (amd64, 3 brokers, 2 ClickHouse servers, real Keycloak tokens, ~40
+trades/s; 2026-12-22):
+
+| Check | Result |
+|---|---|
+| Kafka → table, both paths | p50 3.0 s, p99 5.5 s |
+| ~9,400 committed records replayed through ch-sink (offsets rewound 4 minutes) | every INSERT accepted, **0 rows added** |
+| ch-sink killed (cut off, then a forced delete) | equal to the auditor, 0 duplicates, 0 missing |
+| a ClickHouse server deleted by force | ch-sink didn't notice. The Kafka engine's half of the partitions waited ~47 s (its session timeout), then both tables were equal |
+| the workstation overloaded for minutes, every broker restarted several times (unplanned) | ch-sink: **0 duplicates** in 64,804 rows. The Kafka engine: **303 duplicates** in 65,185. Neither missed a record |
+| lake-sink on the shared framework, killed with open batches | 6 batches per partition, no gap, no overlap |
+| teardown | database empty, both groups deleted (the Kafka engine's after ~35 s) |
+| 4,120 bars against a direct aggregation | all equal |
+| ch-sink's memory; bytes per row on disk | peak 38 MB (limit 128 Mi); ~24 |
+
 **Lab consumers (K.4b, found in the build).**
 * **A supervisor, so a crash is a real exit.** The container runs `lab-consumer`, which runs the consumer as a
   child process (`lab-consumer worker`). A crash is that child's exit 137: no LeaveGroup, no commit, its TCP
@@ -1044,7 +1112,9 @@ examples/11-kafka-markets/
                market-auditor, network-policies, httproute, kafka-ca (SecretStore + ExternalSecret), spark-jobs
                ConfigMap, schemas ConfigMap, podmonitors
   schemas/     *.v1.json + fixtures/{valid,invalid}/
-  crates/      market-sim, kafka-console, lake-sink, market-auditor, lab-consumer, ch-sink (K.7), ex11-lab,
+  clickhouse/  credentials.yaml: the ClickHouse users' Secrets through ESO (K.7a, applied only with the tier)
+  manifests/clickhouse/  a kustomize Component: ch-sink and the console's ClickHouse settings (K.7a)
+  crates/      market-sim, kafka-console, lake-sink, market-auditor, lab-consumer, ch-sink (K.7a), ex11-lab,
                ex11-common (Kafka config, CloudEvents, control, consumer framework, timeline events)
   console/     the SPA (React + TypeScript, Vite); the BFF is crates/kafka-console (Rust, axum; serves the
                built SPA), so UI-only changes retag only the console image
@@ -1085,9 +1155,10 @@ examples/11-kafka-markets/
 **teardown.sh order.** Each step is idempotent. The BFF's identity is deleted last but one, because it is needed to
 clean up and to prove the cleanup.
 1. `ex_guard`. Delete the BFF-created `SparkApplication`s (label selector) and wait for the driver pods to go.
-2. Delete the Application (cascade); the components stop.
+2. Delete the Application (cascade); the components stop. Then drop the ClickHouse tables and views, as their owner
+   (K.7a, only if the platform granted the database).
 3. Run an `ex11-lab` Job as the BFF identity: delete the consumer groups `ex11.*` (Kafka keeps empty groups'
-   offsets for 7 days otherwise) and the `ex11.scratch.*` topics.
+   offsets for 7 days otherwise), ClickHouse's `clickhouse.ex11_markets`, and the `ex11.scratch.*` topics.
 4. Delete the `KafkaTopic`s, then re-run the Job until `ex11.*` lists nothing.
 5. Delete the Iceberg tables and namespace, and the Polaris principal (K.5+). Delete the bucket and policies
    (`_lib/rustfs.sh`).

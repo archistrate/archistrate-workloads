@@ -64,15 +64,22 @@ bars from the raw lake ([spark/bars_batch.py](spark/bars_batch.py), Iceberg `bar
 stream's. Without late events they are equal. With them the difference is exactly the trades Spark dropped behind the
 watermark (`numRowsDroppedByWatermark`), shown bar by bar.
 
+**What it adds (K.7a, optional):** **ClickHouse**, if the platform has granted the example its database there. The same
+trades arrive through two paths, one table each: ClickHouse's own **Kafka engine**, and **`ch-sink`**, the example's
+consumer on lake-sink's framework. ch-sink names each batch with a deduplication token, so a replay after a crash adds no
+row. A materialized view turns the Kafka engine's rows into 1-minute bars as they arrive. The console's **ClickHouse**
+page compares both tables with the auditor, offset by offset. Without ClickHouse the rest deploys as before.
+
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
 console (K.2–K.3b), the lake sink and auditor (K.4a) and lab consumers (K.4b), Spark (K.5a bars, K.5b reconciliation), the
-experiments (K.6) and ClickHouse (K.7).
+experiments (K.6) and ClickHouse (K.7a; `KafkaConnect` and experiment A3 follow in K.7b).
 
 | Layer | Where |
 |---|---|
 | Kafka OAUTHBEARER (OIDC client credentials) on the `internal` listener; principal = the token's `azp` | platform `infrastructure/AUTH.md` §4.1, §4.7; workloads [ADR 0003](../../docs/adr/0003-kafka-clients-and-event-contracts.md) |
 | ACL-only `KafkaUser`s, literal or prefixed on `ex11.` | [prereq/kafka-users.yaml](prereq/kafka-users.yaml) |
-| Data-plane grants for the namespace (listener peer, CA reader, RustFS, Polaris, Spark) | platform ADR 0010 |
+| Data-plane grants for the namespace (listener peer, CA reader, RustFS, Polaris, Spark, ClickHouse) | platform ADR 0010 |
+| ClickHouse tables, views and the Kafka engine (K.7a) | [crates/ch-sink/sql/schema.sql](crates/ch-sink/sql/schema.sql) |
 | Iceberg: one namespace, a Polaris principal per identity (realm role `polaris-ex-11-kafka-markets-*`) | [../_lib/polaris.sh](../_lib/polaris.sh), DESIGN §4.3 |
 | Images: native amd64/arm64, `inputs-<hash>` tags, digest pins | workloads [ADR 0002](../../docs/adr/0002-workload-images.md) |
 
@@ -221,6 +228,7 @@ the append-only audit topic, empty groups only), and the role.
   and `upload_queue` apply live (a full queue pauses the partitions: backpressure); `quotes`, `group_protocol`
   and `assignor` rebuild the consumer (a rebalance). Presets `default`, `fast-batches` (30 s), `slow-sink` (B4).
   The panel lists each partition's position, committed offset, high watermark, lag and open batch.
+* **Consumer: ch-sink** (K.7a, with ClickHouse): the same panel. **slow-database** (5 s per INSERT) shows backpressure.
 * **Consumer: market-auditor** (K.4a): **Pause / Resume**, and **Reset the view to the start of the simulated day**
   (writes `reset_view`). The panel shows its report: records, keys, missing, duplicates, reordered, baselines,
   poison, broken bars and latency per topic, and the last anomalies.
@@ -277,6 +285,14 @@ the append-only audit topic, empty groups only), and the role.
   `market-sim`'s own rules (`acks` 0/1 only without idempotence), writes the next `generation`, and audits it as
   `lab-update`, `lab-preset` or `lab-reset` on target `lab/market-sim`.
 
+**ClickHouse** page (K.7a, only with the tier; read as the SQL user `ex11_markets_console`, which may only `SELECT`):
+* **Per replica:** the rows of each path's table and the age of its newest record, and how long a record takes from Kafka
+  to the table (p50, p99 over 5 minutes).
+* **Newest bars:** the current simulated minute from `bars_1m`, which a materialized view keeps up to date.
+* **Against the auditor:** per partition the expected and actual rows, duplicates and missing ones, for the offsets both
+  have seen. `equal`; `different` (a finding); `waiting` (the path hasn't committed that far yet); or `expired` (the
+  auditor's view is older than the table's one day: reset it in the Lab).
+
 **Lake** page (K.4a, every signed-in user; read with the console's own read-only web identity, RustFS policy
 `kafka-console *:ro`):
 * **Coverage** of trades (or quotes) per partition: batches, objects, size, the offsets the lake covers, the group
@@ -323,12 +339,17 @@ examples/11-kafka-markets/verify.sh
 examples/11-kafka-markets/teardown.sh
 ```
 
-`deploy.sh` generates the seven Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
+`deploy.sh` generates the eight Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
 the `KafkaTopic`s, `KafkaUser`s and `KeycloakOIDCClient`s), creates the Iceberg namespace `lakehouse.ex11_markets`
 with its Polaris roles and principals (and the realm roles that map to them), the RustFS bucket and per-ServiceAccount policies,
 writes the first control record (`EX11_UNIVERSE`, `EX11_SPEED`, `EX11_RATE`, `EX11_SEED`), then lets Argo CD sync
 `manifests/`. For the console it also generates the sign-in client's and oauth2-proxy's cookie secrets, applies the
 console's read Role in `kafka`, and creates the three throwaway users. Re-running it resets `market-sim`'s spec to the Git defaults plus those overrides.
+
+**ClickHouse** is detected: with the platform's grant (Secret `clickhouse/clickhouse-user-ex11-markets`), `deploy.sh`
+copies the credentials, creates the tables and adds the Component [manifests/clickhouse](manifests/clickhouse) to the
+Application. `EX11_CLICKHOUSE=0` deploys without it, `EX11_CLICKHOUSE=1` fails if it is missing. The tables are created
+only if they don't exist: after a change of `schema.sql`, tear down first.
 
 Change the spec without the console (the Lab area does the same), as the console's identity:
 
@@ -413,7 +434,7 @@ consumers panel.
   ok   kafka-console and its oauth2-proxy are ready
   ok   the Strimzi cluster CA was copied into ex-11-kafka-markets by ESO
   ok   10 KafkaTopics are Ready
-  ok   7 KafkaUsers are Ready
+  ok   8 KafkaUsers are Ready
   ok   RustFS bucket ex-11-kafka-markets and the 3 ServiceAccount policies exist
   ok   the schema fixtures pass and fail as labelled
   ok   offsets advance on every partition of ex11.markets.trades.v1 and ex11.markets.quotes.v1 (as ex-11-kafka-markets-lab)
@@ -507,6 +528,17 @@ consumers panel.
   ok   admin: an auditor view reset rebuilds from the start of the simulated day, still clean
   ok   admin: lake-sink and the auditor reset to the Git defaults (the sink's needs the confirmation)
   ok   every Lab change of lake-sink and the auditor is in ex11.lab.audit.v1 (ok, denied, error)
+==> ClickHouse (K.7a): two ingestion paths, one table each
+  ok   ch-sink-0 is ready and tracked by ex-11-kafka-markets
+  ok   the 9 tables and views exist in ClickHouse database ex11_markets
+  ok   the console's ClickHouse user can't create a table (ACCESS_DENIED)
+  ok   viewer: the Kafka engine's group clickhouse.ex11_markets has a member per replica and 6 partitions
+  ok   viewer: both replicas have both paths' rows within 30 s of being produced, and the bars hold
+  ok   viewer: each path's table has exactly the auditor's records (no duplicate, nothing missing)
+  ok   ch-sink killed with open batches (kill -9): the replay inserts nothing twice
+  ok   viewer: pausing ch-sink is refused (403)
+  ok   admin: pausing ch-sink freezes its table only; the Kafka engine goes on
+  ok   admin: ch-sink reset to the Git defaults drains its lag, and both tables are equal again
   ok   after all of it the lake is still clean
   ok   after all of it the auditor is still clean
 ==> Console (K.4b): the lab consumers, runs, the timeline and G6
@@ -597,6 +629,7 @@ kind host (HTTP 000) are retried.
 | auditor | `ex-11-kafka-markets-auditor` | `market-auditor` (reads trades, quotes, bars and instruments; reader group `ex11.auditor.reader`); a negative check (read-only identity writing) |
 | lake-sink | `ex-11-kafka-markets-lake-sink` | `lake-sink` (group `ex11.lake-sink`, static membership; writes the DLQs); S3 by web identity as ServiceAccount `lake-sink` (RustFS policy `raw/` read-write) |
 | lab-consumer | `ex-11-kafka-markets-lab-consumer` | the 8 lab consumers: groups `ex11.lab-consumer.<name>` (control reader `ex11.lab-consumer.reader`), reading `ex11.markets.*` and `ex11.scratch.*`, writing `<topic>.out` (scratch) in transactions `ex11.lab-consumer.<instance>`; reads its own status on the state topic |
+| ch-sink | `ex-11-kafka-markets-ch-sink` | `ch-sink` (group `ex11.ch-sink`, static membership; reads trades only). ClickHouse user `ex11_markets_ch_sink`: `INSERT` into `trades_consumer` |
 | ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
 | spark | `ex-11-kafka-markets-spark` | the Spark bars stream: OAuth-over-PLAIN (the broker exchanges the client id and secret), reads trades and quotes (`groupIdPrefix` `ex11.spark`, offsets in the checkpoint), writes `ex11.markets.bars.1m.v1`; Polaris principal `service-account-ex-11-kafka-markets-spark` (writer on `lakehouse.ex11_markets`); S3 by web identity as ServiceAccount `spark` (RustFS policy: `checkpoints/` and `reports/` read-write, `raw/` read-only) |
 
@@ -613,7 +646,7 @@ never join or commit, so no group is left behind.
 
 ## Images
 
-[images.yaml](images.yaml) declares two images and their input paths: `services` (`market-sim`, `ex11-lab`, `lake-sink`, `market-auditor`, `lab-consumer`) and
+[images.yaml](images.yaml) declares two images and their input paths: `services` (`market-sim`, `ex11-lab`, `lake-sink`, `market-auditor`, `lab-consumer`, `ch-sink`) and
 `kafka-console` (the BFF + the built SPA; UI-only changes retag only this one). A branch push builds them natively for
 amd64 and arm64 (`.github/workflows/images.yml`) under `inputs-<hash>`, reusing the cached dependency layers
 (cargo-chef, `npm ci`; ADR 0002 decision 9: about 2 minutes per architecture once warm); then pin them:
@@ -640,4 +673,4 @@ Transactional ids (`ex11.market-sim.*`, `ex11.lab-consumer.*`) expire on the bro
 can't be listed or deleted without cluster admin rights. Polaris drops the Iceberg tables without purging their files
 (the catalog doesn't enable it), so `teardown.sh` removes `lakehouse/warehouse/ex11_markets/` with RustFS's root keys. A record lake-sink sent to a DLQ is sent again when its batch
 is replayed (at-least-once); the DLQs are deleted with the topics. The namespace and its Spark `spark` ServiceAccount are
-platform-owned and stay.
+platform-owned and stay, and so do the (then empty) ClickHouse database `ex11_markets` and its users.

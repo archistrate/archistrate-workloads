@@ -16,7 +16,7 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use ex11_common::topics::PREFIX;
+use ex11_common::topics::{PREFIX, is_own_group};
 use futures_util::Stream;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -53,6 +53,8 @@ pub struct AppState {
     pub spark: crate::spark::Spark,
     /// The reconcile runs' reports read so far (K.5b).
     pub reports: crate::reconcile::Reports,
+    /// The ClickHouse tables (K.7a); `None` without the platform's ClickHouse tier.
+    pub clickhouse: Option<crate::clickhouse::ClickHouse>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -142,8 +144,19 @@ impl FromRequestParts<Shared> for Viewer {
     }
 }
 
-pub async fn me(Viewer(user): Viewer) -> Json<User> {
-    Json(user)
+#[derive(Serialize)]
+pub struct Me {
+    #[serde(flatten)]
+    user: User,
+    /// The example runs with the platform's ClickHouse tier (K.7a).
+    clickhouse: bool,
+}
+
+pub async fn me(Viewer(user): Viewer, State(s): State<Shared>) -> Json<Me> {
+    Json(Me {
+        user,
+        clickhouse: s.clickhouse.is_some(),
+    })
 }
 
 // ---------------------------------------------------------------- cluster
@@ -715,7 +728,7 @@ const LAG_STEP: Duration = Duration::from_secs(30);
 
 pub async fn group(_: Viewer, State(s): State<Shared>, Path(id): Path<String>) -> ApiResult<Value> {
     let not_found = || ApiError::NotFound(format!("group {id}"));
-    if !id.starts_with(PREFIX) {
+    if !is_own_group(&id) {
         return Err(not_found());
     }
     let (desc, committed, acls) = tokio::join!(
