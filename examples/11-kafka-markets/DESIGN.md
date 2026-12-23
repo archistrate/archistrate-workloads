@@ -1019,9 +1019,11 @@ trades/s; 2026-12-23). A3 held all its checks. Rows written twice / missing:
 | `EX11_CONNECT=0` on a running example | Argo CD removes Connect, the console shows two paths; switched on again, the sink continued where it was |
 | teardown | database, groups and topics gone, nothing left in Keeper |
 
-* **How to kill it at the right moment.** "Before" lasts 65–95 ms per batch. `connect_crash` (`lib.sh`) watches the state
-  from inside the worker's pod over one connection, a look every 8 ms, and kills 35 ms after the first sight. A new
-  connection per look took 65–107 ms, and missed the moment. Afterwards it reports whether the rows had landed.
+* **How to kill it at the right moment.** "Before" lasts 65–95 ms per batch on the amd64 workstation, but only 10–35 ms on
+  the Mac. `connect_crash` (`lib.sh`) watches the state from inside the worker's pod over one connection, a look every
+  4–8 ms. It kills after half the time that "before" lasts, which `connect_delay` measures first on 8 batches. The fixed
+  35 ms of the build always came too late on the Mac. A new connection per look took 65–107 ms, and missed the moment.
+  Afterwards it reports whether the rows had landed.
 * **Deleting and re-creating `KafkaConnect` can take 5 minutes.** If the operator is waiting for a worker pod when the
   resource is deleted, it handles the new one only after that wait has timed out. It recovers by itself.
 * `trades_connect` keeps the rows that A3 made appear twice until its repair (`ch-sink schema repair`,

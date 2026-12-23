@@ -126,7 +126,8 @@ fi
 # ---------------------------------------------------------------- a quiet topic
 
 xp_step "Stop the generator, and kill Connect inside its last INSERT"
-QUIET='null' DELAY=35
+QUIET='null'
+DELAY="$(connect_delay 60)" && [[ -n "$DELAY" ]] || ex_die "the connector wrote no batches to time."
 for (( try = 1; try <= TRIES; try++ )); do
   before="$(reconcile | jq --arg t "$EXACT" '.[$t].duplicates // 0')"
   xp_patch market-sim '{"running":false}' || ex_die "stopping market-sim failed."
@@ -134,7 +135,7 @@ for (( try = 1; try <= TRIES; try++ )); do
   batch="$(connect_crash 12 "$DELAY")" || status=$?
   case "$status" in
     1) echo "    try $try: no INSERT any more, the last batch was in already" >&2 ;;
-    2) echo "    try $try: killed after the INSERT" >&2; DELAY=$((DELAY - 10)) ;;
+    2) echo "    try $try: killed after the INSERT ($DELAY ms)" >&2; DELAY=$((DELAY * 2 / 3)) ;;
     0)
       batch="$(to_batch "$batch")"
       # Not yet moved: the new worker needs about 20 s before it commits anything.
@@ -143,7 +144,7 @@ for (( try = 1; try <= TRIES; try++ )); do
       batch="$(jq -c --argjson b "$batch" --argjson d "$before" --argjson c "$committed" --argjson n "$try" --arg t "$EXACT" \
         '$b + {committed: $c, tries: $n, repeated: (.quiet[$t].duplicates - $d), missing: .quiet[$t].missing}' "$XP_EVIDENCE")"
       printf '    try %s: %s\n' "$try" "$batch" >&2
-      jq -e '.landed' <<<"$batch" >/dev/null || DELAY=$((DELAY + 10)) ;;
+      jq -e '.landed' <<<"$batch" >/dev/null || DELAY=$((DELAY * 4 / 3 + 1)) ;;
   esac
   (( status != 2 )) || settle quiet 360 "$EXACT" || ex_die "Connect didn't come back."
   xp_patch market-sim '{"running":true}' || ex_die "starting market-sim failed."
