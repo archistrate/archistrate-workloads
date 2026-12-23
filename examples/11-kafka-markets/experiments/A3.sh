@@ -11,12 +11,12 @@
 # brokers for a minute, which stops every application's Kafka tables on that server. It
 # runs only with EX11_DISRUPTIVE=1; ClickHouse itself isn't restarted.
 #
-# Usage: [EX11_DISRUPTIVE=1] experiments/A3.sh [--tries 6]
+# Usage: [EX11_DISRUPTIVE=1] experiments/A3.sh [--tries 8]
 # shellcheck disable=SC2015,SC2016  # `a && b || ex_die` dies if either fails; jq programs in single quotes
 set -euo pipefail
 # shellcheck source=framework.sh
 source "$(dirname "$0")/framework.sh"
-TRIES=6
+TRIES=8
 xp_options "TRIES" "$@"
 
 ENGINE=trades_kafka_engine SINK=trades_consumer EXACT=trades_connect CONTROL=trades_connect_at_least_once
@@ -71,14 +71,8 @@ control_start() {
     | kubectl apply -f - >/dev/null
 }
 control_stop() { kubectl -n "$EX_NAMESPACE" delete kafkaconnector "$CONTROL_CONNECTOR" --ignore-not-found --wait=true --timeout=60s >/dev/null; }
-control_forget() { # its group, once its consumer has left
-  local try
-  for try in 1 2 3 4 5 6; do
-    xp_get "/groups/$CONTROL_GROUP" .group >/dev/null 2>&1 || return 0
-    xp_send DELETE "/groups/$CONTROL_GROUP" "$(jq -cn --arg g "$CONTROL_GROUP" '{confirm: $g}')" && return 0
-    sleep 10
-  done
-  return 1
+control_forget() { # its group; the cleanup waits until its consumer has left
+  lab console-bff cleanup --groups "$CONTROL_GROUP" --topics ex11.scratch.a3. >/dev/null
 }
 
 # ---------------------------------------------------------------- the crashes, on a running stream
@@ -104,11 +98,12 @@ for pod in ch-sink-0 lake-sink-0 "$CONNECT_POD"; do xp_kill_pod "$pod" || ex_die
 settle crashed 360 "$SINK" "$EXACT" "$CONTROL" || ex_die "not every path came back."
 
 INSIDE="[]"
+to_batch() { jq -c --arg b "$1" -n '$b | split(" ") | map(tonumber) | {partition: .[0], first: .[1], last: .[2], landed: (.[3] == 1)}'; }
 for round in 1 2; do
   xp_step "Kill Connect inside an INSERT ($round of 2)"
-  batch="$(connect_crash 60)" || ex_die "no batch in flight within 60 s."
+  batch="$(connect_crash_inside 60)" || ex_die "no batch caught in flight."
   xp_mark "pod $CONNECT_POD killed inside an INSERT"
-  INSIDE="$(jq -c --arg b "$batch" '. + [$b | split(" ") | map(tonumber) | {partition: .[0], first: .[1], last: .[2]}]' <<<"$INSIDE")"
+  INSIDE="$(jq -c --argjson b "$(to_batch "$batch")" '. + [$b]' <<<"$INSIDE")"
   settle inside 360 "$SINK" "$EXACT" "$CONTROL" || ex_die "Connect didn't come back."
 done
 xp_value inside_batches "$INSIDE"
@@ -131,21 +126,29 @@ fi
 # ---------------------------------------------------------------- a quiet topic
 
 xp_step "Stop the generator, and kill Connect inside its last INSERT"
-QUIET='null'
+QUIET='null' DELAY=35
 for (( try = 1; try <= TRIES; try++ )); do
   before="$(reconcile | jq --arg t "$EXACT" '.[$t].duplicates // 0')"
   xp_patch market-sim '{"running":false}' || ex_die "stopping market-sim failed."
-  # Nothing in flight within 12 s: the last batch was already in.
-  if batch="$(connect_crash 12)"; then
-    read -r partition first last <<<"$batch"
-    committed="$(xp_group "$CONNECT_GROUP" ".partitions[] | select(.partition == $partition) | .committed")"
-    settle quiet 360 "$EXACT" || ex_die "Connect didn't come back."
-    QUIET="$(jq -c --argjson b "$before" --argjson p "$partition" --argjson f "$first" --argjson l "$last" --argjson c "$committed" --argjson n "$try" --arg t "$EXACT" \
-      '{partition: $p, first: $f, last: $l, committed: $c, tries: $n, repeated: (.quiet[$t].duplicates - $b), missing: .quiet[$t].missing}' "$XP_EVIDENCE")"
-    printf '    in flight %s-%s, committed %s: %s\n' "$first" "$last" "$committed" "$(jq -c '{repeated, missing}' <<<"$QUIET")" >&2
-  fi
+  status=0
+  batch="$(connect_crash 12 "$DELAY")" || status=$?
+  case "$status" in
+    1) echo "    try $try: no INSERT any more, the last batch was in already" >&2 ;;
+    2) echo "    try $try: killed after the INSERT" >&2; DELAY=$((DELAY - 10)) ;;
+    0)
+      batch="$(to_batch "$batch")"
+      # Not yet moved: the new worker needs about 20 s before it commits anything.
+      committed="$(xp_group "$CONNECT_GROUP" ".partitions[] | select(.partition == $(jq .partition <<<"$batch")) | .committed")"
+      settle quiet 360 "$EXACT" || ex_die "Connect didn't come back."
+      batch="$(jq -c --argjson b "$batch" --argjson d "$before" --argjson c "$committed" --argjson n "$try" --arg t "$EXACT" \
+        '$b + {committed: $c, tries: $n, repeated: (.quiet[$t].duplicates - $d), missing: .quiet[$t].missing}' "$XP_EVIDENCE")"
+      printf '    try %s: %s\n' "$try" "$batch" >&2
+      jq -e '.landed' <<<"$batch" >/dev/null || DELAY=$((DELAY + 10)) ;;
+  esac
+  (( status != 2 )) || settle quiet 360 "$EXACT" || ex_die "Connect didn't come back."
   xp_patch market-sim '{"running":true}' || ex_die "starting market-sim failed."
-  [[ "$(jq '(.repeated // 0) > 0' <<<"$QUIET")" == true ]] && break
+  # The case in question: the rows had landed, and an earlier batch wasn't committed yet.
+  if (( status == 0 )) && jq -e '.landed and .committed < .first' <<<"$batch" >/dev/null; then QUIET="$batch"; break; fi
   sleep 20
 done
 xp_step "The generator runs again"
@@ -165,8 +168,8 @@ settle repaired 360 "$ENGINE" "$SINK" "$EXACT" || ex_die "the tables didn't catc
     "| Kafka Connect, exactly once | \(d("crashed"; "trades_connect")) | \(d("inside"; "trades_connect")) | – |",
     "| Kafka Connect, at least once | \(d("crashed"; "trades_connect_at_least_once")) | \(d("inside"; "trades_connect_at_least_once")) | – |",
     "| Kafka engine | – | – | \(d("engine"; "trades_kafka_engine")) |", "",
-    (.quiet_batch | if . == null then "No batch was in flight in the last seconds of any try." else
-      "On the quiet topic the sink died inside the INSERT of offsets \(.first)–\(.last) (partition \(.partition), committed \(.committed), try \(.tries)): \(.repeated) rows twice, \(.missing) missing." end)'
+    (.quiet_batch | if . == null then "No try hit the case: rows in the table, state \"before\", an earlier batch not committed." else
+      "On the quiet topic the sink died with the rows of offsets \(.first)–\(.last) in the table and \"before\" in its state (partition \(.partition), committed \(.committed), try \(.tries)): \(.repeated) rows twice, \(.missing) missing." end)'
 } | xp_observe
 
 xp_check "ch-sink, killed with open batches: every record once" \
@@ -178,7 +181,7 @@ xp_check "the crashes left something to repeat: at least once, Connect wrote row
 xp_check "exactly once, Connect wrote every record once, also when killed inside an INSERT" \
   "[.crashed, .inside | .$EXACT | .duplicates, .missing] | all(. == 0)" "{table: .inside.$EXACT, killed_inside: .inside_batches}"
 xp_check "on a quiet topic it doesn't: the batch in flight is in the table twice" \
-  '.quiet_batch != null and .quiet_batch.repeated == .quiet_batch.last - .quiet_batch.first + 1 and .quiet_batch.committed < .quiet_batch.first' '.quiet_batch'
+  '.quiet_batch != null and .quiet_batch.repeated == .quiet_batch.last - .quiet_batch.first + 1' '.quiet_batch'
 if [[ "${EX11_DISRUPTIVE:-}" == 1 ]]; then
   xp_check "the Kafka engine wrote rows twice and lost none" \
     ".engine.$ENGINE.duplicates > 0 and .engine.$ENGINE.missing == 0" ".engine.$ENGINE"

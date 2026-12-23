@@ -1042,9 +1042,9 @@ connect_running() { # the operator refreshes the state every 2 minutes
 connect_absent() { api viewer /clickhouse '.connect == null and all(.paths[]; .connector == null)' >/dev/null; }
 connect_crash_recovers() { # the state says "before", the INSERT may be in: the replay carries the same token
   local batch ends
-  batch="$(connect_crash 420)" || { printf '    no batch in flight within 420 s\n' >&2; return 1; } # spans a night
+  batch="$(connect_crash_inside 420)" || { printf '    no batch caught in flight\n' >&2; return 1; } # 420 s spans a night
   read -r -a batch <<<"$batch"
-  printf '    killed inside the INSERT of partition %s, offsets %s-%s\n' "${batch[@]}" >&2
+  printf '    killed inside the INSERT of partition %s, offsets %s-%s (rows in the table: %s)\n' "${batch[@]}" >&2
   ends="$(ch_log_ends)" && ch_equal "$ends"
 }
 if ch_deployed; then
@@ -1056,7 +1056,7 @@ if ch_deployed; then
     check "KafkaConnect $CONNECT_CLUSTER and its connector $CONNECTOR are Ready and tracked by $EX_APP" connect_ready
     check "viewer: the connector and its task are RUNNING, exactly once" connect_running
     check "Kafka Connect can't write the trades topic (TOPIC_AUTHORIZATION_FAILED)" \
-      quiet_lab lab connect produce --topic "$T" --expect denied
+      quiet_lab connect produce --topic "$T" --expect denied
   else
     check "deployed without Kafka Connect: no third path, no connector" connect_absent
   fi

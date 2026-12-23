@@ -1,6 +1,6 @@
 # The lab: break Kafka on purpose
 
-35 experiments on a running market-data pipeline: a generator, Kafka, consumers, a lake and Spark. Each one is a script
+36 experiments on a running market-data pipeline: a generator, Kafka, consumers, a lake, Spark and ClickHouse. Each one is a script
 that predicts, breaks one thing, collects evidence and restores. **You** explain what happened. The design is in
 [DESIGN.md](DESIGN.md) §11; the chapters are those of *Kafka: The Definitive Guide*, 2nd ed.
 
@@ -19,6 +19,7 @@ that predicts, breaks one thing, collects evidence and restores. **You** explain
 experiments/G7.sh                      # one experiment
 experiments/run-all.sh groups D6 S4    # a theme and two more
 experiments/run-all.sh                 # everything that stays inside the example
+experiments/run-all.sh pipelines       # A3: only with ClickHouse and Kafka Connect
 EX11_DISRUPTIVE=1 experiments/run-all.sh brokers    # stops shared brokers: read "Broker failures" first
 ```
 
@@ -135,6 +136,19 @@ they started.
 
 The book's ch. 14 computes stock-market statistics with Kafka Streams. The bars stream here is the Spark version of
 that example: the same windows and the same late-event problem, with an external table as the result.
+
+## Pipelines into a database
+
+| | Question | Script turns | Ch. |
+|---|---|---|---|
+| **A3** | The same records reach ClickHouse through its Kafka engine, a consumer of our own and Kafka Connect. Each is killed with work in flight. Which table is still right, and is "exactly once" true? | crashes of `ch-sink`, `lake-sink` and the Connect worker; a control connector without `exactlyOnce` | 8, 9 |
+
+It needs the platform's ClickHouse and Kafka Connect grants (`EX11_CONNECT=1 ./deploy.sh`), and a simulated day with 15
+minutes left. The Kafka engine lives inside the shared ClickHouse, so its part runs only with `EX11_DISRUPTIVE=1`: one
+server loses the brokers for a minute, and every application's Kafka tables on that server wait.
+
+**The control matters.** "No duplicates" after a crash proves nothing if the crash hit an idle moment. The same connector
+without `exactlyOnce` runs in the same worker and dies with it: its duplicates show that there was something to repeat.
 
 ## Administration, security, monitoring
 

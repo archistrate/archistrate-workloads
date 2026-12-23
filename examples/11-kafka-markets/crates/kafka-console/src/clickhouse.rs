@@ -82,6 +82,9 @@ const IS_TRADE: &str = "seq > 0 AND price > 0 AND size > 0";
 /// The auditor is asked at most this often, and this many different answers are kept.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(5);
 const SNAPSHOTS: usize = 60;
+/// An answer is used once it is this old. One replica acknowledges an INSERT, and the count may
+/// run on the other one: without the wait, its newest rows looked missing now and then (K.7b).
+const REPLICATED: Duration = Duration::from_secs(10);
 
 pub struct ClickHouse {
     http: reqwest::Client,
@@ -344,11 +347,13 @@ impl Snapshots {
         }
     }
 
-    /// The newest answer that lies wholly before `committed` (the next offset per partition).
-    fn covered(&self, committed: &BTreeMap<i32, i64>) -> Option<Snapshot> {
+    /// The newest answer that is at least `age` old and lies wholly before `committed` (the
+    /// next offset per partition).
+    fn covered(&self, committed: &BTreeMap<i32, i64>, age: Duration) -> Option<Snapshot> {
         self.kept
             .iter()
             .rev()
+            .filter(|s| s.at.elapsed() >= age)
             .find(|s| {
                 s.spans
                     .iter()
@@ -478,7 +483,7 @@ async fn path(s: &Shared, ch: &ClickHouse, p: &Path) -> Result<Value, ApiError> 
         .snapshots
         .lock()
         .expect("snapshots lock")
-        .covered(&committed);
+        .covered(&committed, REPLICATED);
     let mut out = match snapshot {
         // The group hasn't committed past any answer of the auditor yet: seconds, or its lag.
         None => json!({"state": "waiting", "partitions": []}),
@@ -583,14 +588,20 @@ mod tests {
         s.push(snap(&[(0, 0, 30, 31, 0), (1, 0, 30, 31, 0)]));
         assert_eq!(s.kept.len(), 3, "an unchanged answer isn't kept");
         let at = |c0, c1| {
-            s.covered(&BTreeMap::from([(0, c0), (1, c1)]))
+            s.covered(&BTreeMap::from([(0, c0), (1, c1)]), Duration::ZERO)
                 .map(|x| x.spans[&0].last)
         };
         // Committed is the next offset: 21 covers 20, and 20 doesn't.
         assert_eq!(at(21, 99), Some(20));
         assert_eq!(at(20, 99), Some(10));
         assert_eq!(at(99, 5), None);
-        assert!(s.covered(&BTreeMap::from([(0, 99)])).is_none());
+        assert!(
+            s.covered(&BTreeMap::from([(0, 99)]), Duration::ZERO)
+                .is_none()
+        );
+        // Too fresh: the other replica may not have its rows yet.
+        let all = BTreeMap::from([(0, 99), (1, 99)]);
+        assert!(s.covered(&all, Duration::from_secs(60)).is_none());
         // A view reset starts at another offset: the old answers would mix two views.
         s.push(snap(&[(0, 25, 40, 16, 0), (1, 25, 40, 16, 0)]));
         assert_eq!(s.kept.len(), 1);

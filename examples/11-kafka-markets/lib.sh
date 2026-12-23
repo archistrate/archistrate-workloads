@@ -131,32 +131,72 @@ connect_credentials_apply() {
   done
 }
 
-# connect_crash [seconds]: kill -9 the worker's JVM as soon as the exactly-once connector is
-# inside an INSERT: it has written "before" to its state and not yet "after". Prints
-# "<partition> <first> <last>" of that batch; fails if there was none in time. The crash is
-# as precise as it is because the watching happens in the worker's own pod. Then the pod is
-# replaced: a container that crashes repeatedly waits longer and longer (CrashLoopBackOff).
+# connect_crash [seconds] [delay in ms]: kill -9 the worker's JVM while the exactly-once
+# connector is inside an INSERT: its state says "before" for the 65-95 ms that one takes. The
+# watching happens in the worker's own pod, over one connection (a look every 8 ms, so 120 a second), with the
+# console's user, which may SELECT. The kill follows the first sight after the delay (★ 35): late
+# enough for the rows to be in the table, early enough for the state not to say "after".
+# Prints "<partition> <first> <last> <landed>" of the batch; landed: 1 = its rows are in the
+# table, 0 = the kill came first. Exit status 1: no INSERT in time, nothing was killed. 2: the
+# INSERT was over, a plain crash.
+# The pod is replaced after the kill: a container that crashes repeatedly waits longer and
+# longer (CrashLoopBackOff). The new pod answers what the crash left, before its JVM is up.
 # shellcheck disable=SC2016 # runs in the pod
-CONNECT_CRASH_SCRIPT='
-user=$(cat /mnt/clickhouse/username)
-password=$(cat /mnt/clickhouse/password)
+CONNECT_ASK='
+read -r user
+read -r password
+ask() { # <sql> [url suffix]
+  curl -sN --max-time 10 --cacert /mnt/platform-ca/ca.crt -H "X-ClickHouse-User: $user" -H "X-ClickHouse-Key: $password" \
+    "https://clickhouse.clickhouse.svc.cluster.local:8443/?database=ex11_markets$2" -d "$1 FORMAT TSV"
+}
+before="SELECT toInt32(splitByChar(\$\$-\$\$, key)[-1]) AS p, minOffset, maxOffset FROM connect_state WHERE state = \$\$BEFORE_PROCESSING\$\$"
+'
+# shellcheck disable=SC2016 # runs in the pod
+CONNECT_WATCH="$CONNECT_ASK"'
 for p in /proc/[0-9]*; do
   if [ "$(cat "$p/comm" 2>/dev/null)" = java ]; then jvm=$(basename "$p"); fi
 done
-end=$(($(date +%s) + $1))
-while [ "$(date +%s)" -lt "$end" ]; do
-  batch=$(curl -s --max-time 5 --cacert /mnt/platform-ca/ca.crt -H "X-ClickHouse-User: $user" -H "X-ClickHouse-Key: $password" \
-    "https://clickhouse.clickhouse.svc.cluster.local:8443/?database=ex11_markets" \
-    -d "SELECT extract(key, $2), minOffset, maxOffset FROM connect_state WHERE state = $3 LIMIT 1 FORMAT TSV")
-  if [ -n "$batch" ]; then echo "$batch"; kill -9 "$jvm"; exit 0; fi
-done
-exit 1'
+ask "$before" "&query_id=ex11-crash-$$-[1-$(($1 * 120))]" | {
+  read -r batch || exit 1
+  sleep "$2"
+  echo "$batch"
+  kill -9 "$jvm"
+}'
+# shellcheck disable=SC2016 # runs in the pod
+CONNECT_LEFT="$CONNECT_ASK"'
+ask "$before" | grep -qx "$1.$2.$3" || { echo over; exit 0; }
+ask "SELECT toUInt8(count() > 0) FROM trades_connect WHERE kafka_partition = $1 AND kafka_offset = $3"'
+connect_exec() { # <script> <args...>: with the console's ClickHouse user on stdin
+  local script="$1"; shift
+  kubectl -n "$EX_NAMESPACE" get secret clickhouse-console -o json | jq -r '.data | .username, .password | @base64d' \
+    | kubectl -n "$EX_NAMESPACE" exec -i "$CONNECT_POD" -- bash -c "$script" crash "$@" 2>/dev/null
+}
 connect_crash() {
-  local batch
-  batch="$(kubectl -n "$EX_NAMESPACE" exec "$CONNECT_POD" -- bash -c "$CONNECT_CRASH_SCRIPT" crash "${1:-60}" "'[0-9]+\$'" "'BEFORE_PROCESSING'" 2>/dev/null || true)"
-  [[ "$batch" =~ ^[0-9]+[[:space:]][0-9]+[[:space:]][0-9]+$ ]] || return 1
+  local hit left="" delay deadline
+  delay="$(printf '0.%03d' "${2:-35}")"
+  read -r -a hit <<<"$(connect_exec "$CONNECT_WATCH" "${1:-60}" "$delay")"
+  (( ${#hit[@]} == 3 )) || return 1
   kubectl -n "$EX_NAMESPACE" delete pod "$CONNECT_POD" --grace-period=0 --force >/dev/null 2>&1 || true
-  tr '\t' ' ' <<<"$batch"
+  deadline=$((SECONDS + 60))
+  until left="$(connect_exec "$CONNECT_LEFT" "${hit[@]}")" && [[ -n "$left" ]]; do
+    (( SECONDS < deadline )) || { printf '    no answer from the new %s\n' "$CONNECT_POD" >&2; return 1; }
+    sleep 0.5
+  done
+  [[ "$left" != over ]] || return 2
+  printf '%s %s\n' "${hit[*]}" "$left"
+}
+connect_back() { kubectl -n "$EX_NAMESPACE" wait "pod/$CONNECT_POD" --for=condition=Ready --timeout=240s >/dev/null; }
+# connect_crash_inside <seconds>: the same, and again if the INSERT was over.
+connect_crash_inside() {
+  local try status
+  for try in 1 2 3 4 5; do
+    status=0
+    connect_crash "$1" || status=$?
+    (( status == 2 )) || return "$status"
+    printf '    crash %s came after the INSERT\n' "$try" >&2
+    connect_back || return 1
+  done
+  return 1
 }
 
 # ch_schema <apply|apply-connect|drop|list|repair> [secret]: run `ch-sink schema` once as a Job, as the
