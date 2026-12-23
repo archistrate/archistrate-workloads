@@ -1017,7 +1017,17 @@ trades/s; 2026-12-23). A3 held all its checks. Rows written twice / missing:
 | a crash of the worker | records flow again after 40–50 s |
 | Connect's memory | 0.5 GiB, peak 0.65 GiB; 0.84 GiB while it caught up on a backlog (limit 1 GiB) |
 | `EX11_CONNECT=0` on a running example | Argo CD removes Connect, the console shows two paths; switched on again, the sink continued where it was |
-| teardown | database, groups and topics gone, nothing left in Keeper |
+| teardown | database, groups and topics gone; in Keeper only the empty parent node of the state table |
+
+**Verified on the Mac** (arm64, Argo CD, `verify.sh` with its defaults, A3 with `EX11_DISRUPTIVE=1`; 2026-12-23):
+
+| Check | Result |
+|---|---|
+| Kafka → table | Connect p50 3.1 s, p99 5.4 s (Kafka engine 2.7 and 5.5 s, ch-sink 3.4 and 7.4 s) |
+| each table against the auditor: fresh, after ch-sink was killed, after Connect was killed inside an INSERT, after a pause | equal every time, 0 duplicates, 0 missing |
+| A3 | all 8 checks held. Rows twice: ch-sink 0; Connect exactly once 0, as the control 1,943; the Kafka engine 108. Nothing missing |
+| A3, the quiet topic | hit on the first try: the 2 rows in flight are in the table twice |
+| Connect's memory | about 0.5 GiB, of which the JVM's own at most 0.6; peak 0.83 GiB with the page cache, while it starts (limit 1 GiB) |
 
 * **How to kill it at the right moment.** "Before" lasts 65–95 ms per batch on the amd64 workstation, but only 10–35 ms on
   the Mac. `connect_crash` (`lib.sh`) watches the state from inside the worker's pod over one connection, a look every
