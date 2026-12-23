@@ -8,7 +8,7 @@
 //! membership. The Lab area (key `ch-sink` on `ex11.lab.control.v1`) pauses it and
 //! sets the batch, insert and group settings.
 //!
-//! `ch-sink schema apply|drop|list` manages the tables, as the database's owner.
+//! `ch-sink schema apply [--connect]|drop|list|repair` manages the tables, as the database's owner.
 //!
 //! | Variable | Meaning |
 //! |---|---|
@@ -49,6 +49,9 @@ enum Cmd {
     Schema {
         #[arg(value_enum)]
         action: schema::Action,
+        /// `apply`: also the tables of the Kafka Connect path (`sql/connect.sql`).
+        #[arg(long)]
+        connect: bool,
     },
 }
 
@@ -62,8 +65,8 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<()> {
-    if let Some(Cmd::Schema { action }) = cli.cmd {
-        return schema::run(action).await;
+    if let Some(Cmd::Schema { action, connect }) = cli.cmd {
+        return schema::run(action, connect).await;
     }
     let env = KafkaEnv::from_env(ClickHouse::COMPONENT)?;
     let table = ClickHouse::new(client::from_env()?, cli.instance.clone());

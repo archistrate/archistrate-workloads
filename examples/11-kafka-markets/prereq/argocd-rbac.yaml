@@ -1,7 +1,7 @@
 # Admin-applied by deploy.sh (pre-tenancy compromise): the Argo CD controller's
 # rights in the example's namespace. The namespace is platform-owned (platform
-# ADR 0010: created by the Spark tier, listed by the Kafka, RustFS and Polaris
-# tiers), so this example doesn't create or delete it. Only the kinds this
+# ADR 0010: created by the Kafka tier, listed by the Spark, RustFS, Polaris and
+# ClickHouse tiers), so this example doesn't create or delete it. Only the kinds this
 # example syncs; the examples AppProject whitelist is the outer limit.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -29,6 +29,10 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["external-secrets.io"]
     resources: ["secretstores", "externalsecrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Kafka Connect and its connectors (K.7b, manifests/connect).
+  - apiGroups: ["kafka.strimzi.io"]
+    resources: ["kafkaconnects", "kafkaconnectors"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # The lab consumers' scrape config (K.4a, manifests/pod-monitors.yaml).
   - apiGroups: ["monitoring.coreos.com"]

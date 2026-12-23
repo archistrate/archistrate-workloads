@@ -25,7 +25,7 @@ build from.
 | K.5a | §4.3, §5.1, §7.3 (bars, settings) |
 | K.5b | §5.1, §7.3 (spread), §7.4 |
 | K.6a, K.6b | §7.5, §8 (shared cluster), §9 (P9), §11 |
-| K.7 | §3.2, §4.1, §7.6, §9 (P10), §11 (A3) |
+| K.7a, K.7b | §3.2, §4.1, §7.6, §9 (P10), §11 (A3) |
 
 ## 1. Decisions at a glance
 
@@ -48,7 +48,7 @@ build from.
 | RustFS | `deploy.sh` applies bucket + user | Web identity: a **policy per ServiceAccount**, no user. Bucket and policies are applied and deleted by a new `_lib/rustfs.sh`, because the platform's `grants.txt` is additive-only. The network allow-list and web-identity opt-in are a platform PR | changed |
 | Metrics | JMX metrics, Kafka Exporter, PodMonitors | ★ `strimziMetricsReporter` (no JMX agent; upstream dashboards exist) + Kafka Exporter + PodMonitors as their own element | decided |
 | Cruise Control | optional, for the operations experiments | Included, **off by default**, switched on and off at runtime with a platform script (P9) | decided |
-| Broker disk | 1 Gi volumes; retention.bytes, zstd | Confirmed as a **convention**: the PVs are host bind mounts (the log directories see 899 GB free), so 1 Gi isn't enforced. Lab worst case ≈ 555 MiB/broker (§8). Measured: small batches cost up to 7× more disk per event, so the generator lingers ★ 500 ms to fill them | refined |
+| Broker disk | 1 Gi volumes; retention.bytes, zstd | Confirmed as a **convention**: the PVs are host bind mounts (the log directories see 899 GB free), so 1 Gi isn't enforced. Lab worst case ≈ 570 MiB/broker (§8). Measured: small batches cost up to 7× more disk per event, so the generator lingers ★ 500 ms to fill them | refined |
 | Experiments | 7 themes, ch. 3–14 | 35 experiments (§11), mapped to the 2nd-edition chapters (owner-confirmed) and to the owner's six themes. **Break it on purpose** (owner request): each run makes a prediction, injects a fault and collects its own evidence for the explanation. Levers: N-event publishes into scratch topics, 8 individually controlled **lab consumers**, an **event timeline** topic, broker stop/start helpers (§11.1) | refined |
 | Kafka → ClickHouse (K.7) | Kafka engine ★, compared with `KafkaConnect` | **Three paths, including our own consumer application:** the ClickHouse Kafka engine (★), Strimzi `KafkaConnect` + the ClickHouse sink, and **`ch-sink`**, a Rust consumer on the same framework as lake-sink (§7.6). Fits the plan as is: D53 already named the custom consumer | refined |
 
@@ -227,6 +227,8 @@ broker never recompresses; other codecs are recompressed, which protects the dis
 | `ex11.markets.bars.1m.v1` | 3 | delete | 8 MiB | 4 MiB | `security_id` | Spark → auditor, console |
 | `ex11.markets.trades.v1.dlq` | 1 | delete | 8 MiB | 4 MiB | original key | lake-sink, Spark → console |
 | `ex11.markets.quotes.v1.dlq` | 1 | delete | 8 MiB | 4 MiB | original key | Spark → console |
+| `ex11.connect.configs`, `.offsets`, `.status` (K.7b) | 1 each | compact | — | 1 MiB, `segment.ms` 10 min | Connect's | Kafka Connect ↔ itself |
+| `ex11.connect.dlq` (K.7b) | 1 | delete | 8 MiB | 4 MiB | original key | the ClickHouse sink connector → console |
 | `ex11.lab.control.v1` | 1 | compact | — | 1 MiB, `segment.ms` 10 min | component | console → components |
 | `ex11.lab.state.v1` | 1 | compact | — | 1 MiB, `segment.ms` 10 min | `<component>/<instance>` | components → console |
 | `ex11.lab.audit.v1` | 1 | delete | 16 MiB (`retention.ms` 30 d) | 4 MiB | target resource | console → console |
@@ -279,6 +281,8 @@ broker never recompresses; other codecs are recompressed, which protects the dis
   with headers `ex11.dlq.reason`, `ex11.dlq.error`, `ex11.dlq.source` (`topic/partition/offset`),
   `ex11.dlq.consumer` and `ex11.dlq.time`. Then it commits past the record and increments a counter.
 * A poison record never blocks a partition.
+* Exception (K.7b): the ClickHouse sink connector writes to `ex11.connect.dlq`, with Connect's own headers
+  (`__connect.errors.*`). It gives up on whole batches, not on single records, so valid trades can be in there.
 * The console lists DLQ records and decodes the headers. Re-driving them is out of scope (§13).
 
 ## 4. Identities and access
@@ -300,6 +304,7 @@ committed. Every ACL is literal or prefixed on `ex11.`; none uses `*`. Every com
 | Spark jobs (`spark`, from the Spark chart) | `ex-11-kafka-markets-spark` | OAuth-over-PLAIN | Read, Describe: trades, quotes, instruments, prefix `ex11.scratch.`. Write, Describe: bars. No DLQ write (K.5a: a poison trade parses to nulls and is dropped; lake-sink's DLQ keeps its bytes) | Group prefix `ex11.spark` (the source's `groupIdPrefix`): Read, Describe |
 | lab-consumer ×8 (`lab-consumer`) | `ex-11-kafka-markets-lab-consumer` | OAUTHBEARER | Read, Describe: prefix `ex11.markets.`, prefix `ex11.scratch.`. Write, Describe: prefix `ex11.scratch.` (consume-transform-produce output). Read: control. Read, Write: state (an instance reads its own status at start for a crash's marker; K.4b) | Group prefix `ex11.lab-consumer`: Read, Describe. TransactionalId prefix `ex11.lab-consumer`: Write, Describe |
 | ch-sink (`ch-sink`, K.7a) | `ex-11-kafka-markets-ch-sink` | OAUTHBEARER | Read, Describe: trades. Read: control. Write: state. No DLQ write: lake-sink already puts the topic's poison records there | Group prefix `ex11.ch-sink`: Read |
+| Kafka Connect (`ex11-connect`, Strimzi's; K.7b) | `ex-11-kafka-markets-connect` | OAuth-over-PLAIN | Read, Describe: trades. Read, Write, Describe, DescribeConfigs: prefix `ex11.connect.` (its three topics and the DLQ) | Group prefix `ex11.connect` (the worker's group and `ex11.connect.<connector>`): Read, Describe |
 | ClickHouse servers (the platform's) | `clickhouse` | OAUTHBEARER | Read, Describe: trades (platform grant, K.7a) | Group `clickhouse.ex11_markets`; the console BFF also has Read, Describe and Delete on it |
 | ex11-lab Jobs (`ex11-lab`) | `ex-11-kafka-markets-lab` | OAUTHBEARER | Read, Describe: prefix `ex11.`. Create, Write, Delete, Alter, AlterConfigs: prefix `ex11.scratch.` | Group prefix `ex11.lab`: Read, Delete. TransactionalId prefix `ex11.lab`: Write, Describe |
 
@@ -1017,9 +1022,9 @@ trades/s; 2026-12-22):
 |---|---|
 | trades 6 × (24 + 8) MiB | 192 MiB |
 | quotes 6 × (24 + 8) MiB | 192 MiB |
-| bars 3 × 12 MiB + DLQs 2 × 12 MiB + audit 20 MiB + events 20 MiB + compacted ≈ 5 MiB | 105 MiB |
+| bars 3 × 12 MiB + DLQs 3 × 12 MiB + audit 20 MiB + events 20 MiB + compacted ≈ 8 MiB | 120 MiB |
 | scratch (BFF cap; raisable to 256 MiB for large runs, then ≈ 745 MiB in total) | 64 MiB |
-| **lab total** | **≈ 555 MiB**, plus the platform's 27 MiB |
+| **lab total** | **≈ 570 MiB**, plus the platform's 27 MiB |
 
 * **Replay window.** Bytes per event set how many hours `retention.bytes` holds (measured in §3.1). At the defaults
   (200 events/s, `linger.ms` 500 ms, so ~4 trades and ~12 quotes per batch):
@@ -1043,12 +1048,13 @@ trades/s; 2026-12-22):
 | market-auditor | 1 | 50m | 128 Mi | K.4+ |
 | lab-consumer | 8 (stopped until used; ~16 Mi each idle, §7.5 for the measured) | 10m each | 32 Mi each (limit 96 Mi) | K.4+ |
 | ch-sink | 1 | 50m | 64 Mi | K.7 |
+| Kafka Connect | 1 (optional, `EX11_CONNECT`) | 100m | 640 Mi (limit 1 Gi) | K.7b |
 | Spark streaming (driver + 1 executor, `1g` each; the executor may use 2 cores, K.5b) | on demand | 0.45 (limit 3) | ≈ 2.8 Gi | K.5+, started from the console |
 | Spark batch | on demand | 0.45 (limit 3) | ≈ 2.8 Gi | runs and exits; not concurrently with streaming unless `spark.max_concurrent` is raised |
 | Kafka Exporter (platform) | 1 | 50m | 64 Mi | P8 |
 | Cruise Control (platform) | 1 | 100m | 320 Mi | P9, off by default, switched at runtime |
 
-Steady state without Spark is ≈ 0.5 CPU and ≈ 0.85 Gi (lab consumers idle).
+Steady state without Spark is ≈ 0.5 CPU and ≈ 0.85 Gi (lab consumers idle), and with Kafka Connect ≈ 1.5 Gi.
 
 **Lake growth.** Trades as Parquet are ~25–40 B/row, about 150 MB per day of continuous running (quotes would add
 ~3×). RustFS data is never wiped by cluster rebuilds; `teardown.sh` deletes the bucket.
@@ -1076,7 +1082,7 @@ K.6b, P10 before K.7b.
 | P7 | K.1 (used in K.5) | `polaris/manifests/networking.yaml` (NetworkPolicy `polaris-server`) | Add the example namespace to the namespaces allowed on :8181 (today `spark`, `polaris`, `kgateway-system`) | Spark drivers in the example namespace call the Iceberg REST catalog in-cluster. Found live on 2026-12-20 |
 | P8 | K.2a | `kafka/manifests/cluster/kafka-cluster.yaml`, `kafka/values.yaml`, `products/kafka/monitoring/`, two wave-2 elements in `applicationsets/kind-kafka.yaml`, `monitoring/manifests/networking.yaml` | `metricsConfig: strimziMetricsReporter` (allow-list regex), `kafkaExporter` (every non-internal topic, every group; image from the GHCR mirror), the upstream dashboards `strimzi-kafka`, `strimzi-kraft`, `strimzi-kafka-exporter` (`kind-kafka-monitoring`) and a PodMonitor rendered only when its CRD exists (`kind-kafka-podmonitors`); Prometheus admits the console pod (ADR 0010 monitoring row). **As built:** the OAuth dashboard is left out (its metrics exist only through the JMX exporter) | The console's data and history, and the operations experiments. Changing `metricsConfig` rolled the brokers once (verified, 2026-12-20) |
 | P9 | K.6b | `kafka/manifests/cluster/` (kustomize), `applicationsets/kind-kafka.yaml`, new `scripts/kafka/cruise-control.sh` | **Cruise Control as a runtime switch, off by default** (owner decision, 2026-12-20). Details below | `KafkaRebalance` for O2; ≈ 0.2 GiB while on |
-| P10 | K.7b | `kafka/values.yaml` (`watchNamespaces`), `bootstrap/values.yaml` (`examples` project), then `helm upgrade argocd`; workloads `images.yaml` | ★ The Strimzi operator also watches `ex-11-kafka-markets` (a new ADR 0010 row); whitelist `kafka.strimzi.io/KafkaConnect` and `KafkaConnector`; a Connect image with the ClickHouse sink plugin, built by the ADR 0002 pipeline (multi-arch, digest-pinned), carrying the plugin's notices (ADR 0002 decision 8; `cargo deny` doesn't cover a jar, so its license is checked explicitly) | Strimzi watches only `kafka` today, so a `KafkaConnect` in the example namespace would be ignored. Strimzi's `spec.build` would need registry push credentials in the cluster. Alternative: a central Connect cluster in `kafka` that the example only configures. Planning review, 2026-12-20 |
+| P10 | K.7b | `kafka/values.yaml` (`watchNamespaces`), `bootstrap/values.yaml` (`examples` project), then `helm upgrade argocd`; workloads `images.yaml` | ★ The Strimzi operator also watches `ex-11-kafka-markets` (a new ADR 0010 row); whitelist `kafka.strimzi.io/KafkaConnect` and `KafkaConnector`; a Connect image with the ClickHouse sink plugin, built by the ADR 0002 pipeline (multi-arch, digest-pinned), carrying the plugin's notices (ADR 0002 decision 8; `cargo deny` doesn't cover a jar, so its license is checked explicitly) | Strimzi watches only `kafka` today, so a `KafkaConnect` in the example namespace would be ignored. Strimzi's `spec.build` would need registry push credentials in the cluster. Alternative: a central Connect cluster in `kafka` that the example only configures. Planning review, 2026-12-20. **As built** (owner's OK for the example's namespace, 2026-12-23), more than planned: the Kafka tier now creates the namespace, because on a fresh cluster Strimzi's chart would wait for Spark's tier for ever; ClickHouse allows `KeeperMap` and has the user `ex11_markets_connect`, which the exactly-once mode needs |
 
 **P9: how the Cruise Control switch works.**
 * **Why a new mechanism.** Strimzi configures Cruise Control inside the `Kafka` CR (`spec.cruiseControl`), so it

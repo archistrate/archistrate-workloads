@@ -6,7 +6,8 @@
 # assign-only readers (control, state, verification) still need `Describe` on
 # their reader group `ex11.<component>.reader`: librdkafka's assign() runs a
 # group handle that looks up the group coordinator. They never join or commit.
-# K.1 identities, lake-sink (K.4a), lab-consumer (K.4b), Spark (K.5a), ch-sink (K.7a).
+# K.1 identities, lake-sink (K.4a), lab-consumer (K.4b), Spark (K.5a), ch-sink (K.7a),
+# connect (K.7b).
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -133,6 +134,29 @@ spec:
         operations: [Write]
       - resource: {type: group, name: ex11.ch-sink, patternType: prefix}
         operations: [Read]
+---
+# Kafka Connect (K.7b, DESIGN §7.6): the worker and its connectors share this identity.
+# The worker's group ex11.connect and its topics; for a sink the trades, its group
+# ex11.connect.<connector>, and the dead-letter topic. No Create: the topics are in
+# kafka-topics.yaml. The user exists without Connect too; then nothing uses it.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-connect
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11.markets.trades.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.connect., patternType: prefix}
+        operations: [Read, Write, Describe, DescribeConfigs]
+      - resource: {type: group, name: ex11.connect, patternType: prefix}
+        operations: [Read, Describe]
 ---
 # The auditor (K.4a): a read_committed reader (assign, reader group
 # ex11.auditor.reader); it finds the start of the simulated day on the

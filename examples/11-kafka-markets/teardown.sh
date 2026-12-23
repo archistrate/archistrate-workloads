@@ -3,7 +3,7 @@
 # Order (DESIGN §10): the BFF's Kafka identity is deleted last but one, because
 # it is needed to clean up and to prove the cleanup.
 #   1. SparkApplications the console created (K.5a), and their pods
-#   2. the Application (cascade): market-sim stops
+#   2. the Application (cascade): market-sim stops, and Kafka Connect leaves its groups (K.7b).
 #      Then the ClickHouse tables and views (K.7a), which ends the Kafka engine's
 #      consumption; the database and its users are the platform's
 #   3. as the BFF: delete consumer groups ex11.* (and ClickHouse's) and topics ex11.scratch.*
@@ -34,6 +34,10 @@ if kubectl get crd sparkapplications.spark.apache.org >/dev/null 2>&1; then
 fi
 
 ex_app_delete
+# A connector that experiment A3 left behind isn't part of the Application.
+if kubectl get crd kafkaconnectors.kafka.strimzi.io >/dev/null 2>&1; then
+  kubectl -n "$EX_NAMESPACE" delete kafkaconnectors.kafka.strimzi.io -l "$EX_SELECTOR" --ignore-not-found >/dev/null
+fi
 
 CLICKHOUSE_LEFTOVERS=""
 if clickhouse_granted; then
@@ -84,7 +88,7 @@ ex_log "Deleting the RustFS bucket $BUCKET and its policies"
 ex_rustfs_delete "$BUCKET" "${RUSTFS_SAS[@]}"
 
 ex_prereq_delete
-kubectl delete -f "$CH_CREDENTIALS_FILE" --ignore-not-found --wait=true --timeout="${EX_TIMEOUT}s" >/dev/null
+kubectl delete -f "$CONNECT_CREDENTIALS_FILE" -f "$CH_CREDENTIALS_FILE" --ignore-not-found --wait=true --timeout="${EX_TIMEOUT}s" >/dev/null
 for role in "${CONSOLE_USERS[@]}"; do
   ex_kc_user_delete "$(console_user "$role")"
 done

@@ -20,6 +20,9 @@ resources:
   - httproute.yaml
   - network-policies.yaml
   - ../spark
+# Image digests for KafkaConnect too, which isn't a pod template (connect/, K.7b).
+configurations:
+  - images-config.yaml
 images:
   - name: ghcr.io/archistrate/workloads/examples/11-kafka-markets/services
     digest: sha256:2bdec98aa912cb488e1f60f5c37acc2ad9a84b687d2b252383d5677b2d7307f0
