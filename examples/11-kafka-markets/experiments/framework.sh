@@ -66,9 +66,11 @@ xp_exit() {
   set +e
   (( status == 0 || XP_FAILED > 0 )) || printf '%s: stopped before its end (status %s)\n' "$XP_ID" "$status" >&2
   xp_lag_stop
+  trap '' INT TERM # a second Ctrl-C must not stop the repair
+  (( ${#XP_DEFERRED[@]} == 0 )) || ex_log "Restoring what the experiment changed"
   for (( i = ${#XP_DEFERRED[@]} - 1; i >= 0; i-- )); do
     IFS="$XP_SEP" read -r -a cmd <<<"${XP_DEFERRED[i]}"
-    "${cmd[@]}" >/dev/null 2>&1 || ex_warn "restore step failed: ${cmd[*]}"
+    "${cmd[@]}" >/dev/null 2>&1 || { sleep 10; "${cmd[@]}" >/dev/null 2>&1; } || ex_warn "restore step failed: ${cmd[*]}"
   done
   xp_cleanup
   exit "$status"
@@ -102,6 +104,7 @@ xp_param() { XP_PARAMS+=("| $1 | $2 |"); }
 xp_observe() { { cat; echo; } >>"$XP_NOTES"; }
 
 xp_value() { # <key> <json>
+  [[ -n "$2" ]] || ex_die "no evidence for $1 (see the error above)."
   printf '%s' "$2" | jq -c --arg k "$1" --slurpfile all "$XP_EVIDENCE" '. as $v | $all[0] + {($k): $v}' >"$XP_EVIDENCE.new" \
     || ex_die "evidence $1 is not JSON: ${2:0:200}"
   mv "$XP_EVIDENCE.new" "$XP_EVIDENCE"

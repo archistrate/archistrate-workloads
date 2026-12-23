@@ -1,6 +1,6 @@
 # The lab: break Kafka on purpose
 
-30 experiments on a running market-data pipeline: a generator, Kafka, consumers, a lake and Spark. Each one is a script
+35 experiments on a running market-data pipeline: a generator, Kafka, consumers, a lake and Spark. Each one is a script
 that predicts, breaks one thing, collects evidence and restores. **You** explain what happened. The design is in
 [DESIGN.md](DESIGN.md) §11; the chapters are those of *Kafka: The Definitive Guide*, 2nd ed.
 
@@ -19,6 +19,7 @@ that predicts, breaks one thing, collects evidence and restores. **You** explain
 experiments/G7.sh                      # one experiment
 experiments/run-all.sh groups D6 S4    # a theme and two more
 experiments/run-all.sh                 # everything that stays inside the example
+EX11_DISRUPTIVE=1 experiments/run-all.sh brokers    # stops shared brokers: read "Broker failures" first
 ```
 
 A script exits non-zero when a check didn't hold. That is a result too: read it before you rerun. Afterwards the
@@ -80,8 +81,35 @@ no `max.poll.records`: the lab consumer implements it as the number of records i
 **Kafka 4.3 against the book.** librdkafka's `enable.idempotence` is off by default, Java's is on. The cluster-wide
 `IdempotentWrite` ACL is gone.
 
-D1 (`acks` against a dead leader) and D2 (`min.insync.replicas`, quorum loss) stop brokers of the shared cluster. They
-come with K.6b, with O1, O2 and O4.
+D1 (`acks` against a dead leader) and D2 (`min.insync.replicas`, quorum loss) are under "Broker failures".
+
+## Broker failures
+
+**These stop brokers of the shared cluster.** Every topic and every consumer on it feels them, so they run only with
+`EX11_DISRUPTIVE=1`. Make sure nobody else needs Kafka for that time.
+
+| | Question | Script turns | Ch. |
+|---|---|---|---|
+| **O4** | The leader of a partition is stopped, then crashes. Who can't write, and for how long? | SIGTERM, SIGKILL | 6, 7 |
+| **O1** | A broker is down for maintenance. What do the others report, and what is different when it is back? | a cordoned node | 6, 13 |
+| **D1** | Three producers with acks=0, 1 and all, one dying leader. What were they told, and what is in the topic? | `acks`, `--cut-s` | 3, 7 |
+| **D2** | `min.insync.replicas=2`, and one broker goes, then another. Which error does whom get? | `--second stop`, `--second cut` | 7 |
+| **O2** | A broker restarts. Who gives it its partitions back, and what if they aren't equally busy? | an election, Cruise Control | 6, 12 |
+
+O4, O1, D1 and D2 take 2–5 minutes each. O2 takes 10–15, because switching Cruise Control on and off rolls all three
+brokers each time; it needs the platform repo next to this one (`scripts/kafka/`).
+
+**If something goes wrong.** Each script puts the cluster back when it exits, also after a failure or Ctrl-C, and a
+watchdog does it if the script is killed. To be sure, or to look at the cluster afterwards:
+
+```bash
+experiments/restore-brokers.sh            # repair, then check
+experiments/restore-brokers.sh --check    # only check: brokers, ISRs, Kafka CR, Cruise Control, Argo CD, other consumers
+```
+
+**Kafka 4.3 against the book.** Without ZooKeeper the controllers are the brokers' own Raft quorum, so losing two of
+three combined nodes also stops every election (D2). KRaft notices a dead broker by its missing heartbeats
+(`broker.session.timeout.ms`, 9 s), not by a closed session.
 
 ## Replay
 

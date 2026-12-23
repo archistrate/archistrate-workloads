@@ -172,7 +172,7 @@ xp_lag_start() { # <group> <csv>
   echo "t_s,partition,lag,committed,log_end,owner" >"$csv"
   (
     trap - EXIT
-    while :; do
+    while kill -0 "$$" 2>/dev/null; do # $$ is the script, also in here
       t="$(xp_t)"
       if body="$(xp_group "$group" '.partitions' 2>/dev/null)"; then
         jq -r --arg t "$t" '.[] | [$t, .partition, (.lag // .log_end // ""), (.committed // ""), (.log_end // ""), (.client_id // "")]

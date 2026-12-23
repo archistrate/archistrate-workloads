@@ -362,7 +362,8 @@ as the Lab area, so each step is audited and marked on the timeline), collects i
 `experiments/results/<id>/<UTC>.md` (Prediction, Parameters, Steps, Observations, a blank Explanation with prompts,
 Production takeaway), the lag samples as `.csv` and the evidence as `.json` (DESIGN §11.1). The levers are in
 [experiments/lib.sh](experiments/lib.sh), what the K.6 scripts share in
-[experiments/framework.sh](experiments/framework.sh). Results are not committed; LAB.md quotes the runs worth keeping.
+[experiments/framework.sh](experiments/framework.sh), the broker faults and the way back in
+[experiments/brokers.sh](experiments/brokers.sh). Results are not committed; LAB.md quotes the runs worth keeping.
 
 ```bash
 examples/11-kafka-markets/experiments/run-all.sh groups     # a theme: groups delivery replay backpressure state admin
@@ -372,6 +373,15 @@ examples/11-kafka-markets/experiments/D6.sh --help
 
 They need what `verify.sh` needs, plus the right to patch the example's `KafkaUser` (B2, B3) and Keycloak's admin
 (A2). Everything they change is restored when they exit.
+
+**D1, D2, O1, O2 and O4 stop brokers of the shared Kafka cluster** (K.6b, DESIGN §8). They refuse to run without
+`EX11_DISRUPTIVE=1`, are never part of a plain `run-all.sh`, and need cluster-admin rights: they delete broker pods,
+cordon nodes, exec into brokers and (O2) switch Cruise Control with the platform's `scripts/kafka/cruise-control.sh`.
+
+```bash
+EX11_DISRUPTIVE=1 examples/11-kafka-markets/experiments/run-all.sh brokers    # ends with a check of the cluster
+examples/11-kafka-markets/experiments/restore-brokers.sh --check              # that check at any time; without --check it repairs
+```
 
 **G6, stop one of two consumers** (DESIGN §11.1): 100,000 events into a fresh 6-partition scratch topic,
 `lab-consumer-0` and `-1` in a fresh group (cooperative-sticky, auto-commit 5 s, 2 ms per record), the variant on
@@ -551,6 +561,7 @@ consumers panel.
   ok   the BFF refuses a malformed token (401)
   ok   the BFF refuses a token issued to another client, ex-11-kafka-markets-console-bff (401)
   ok   the BFF refuses a live tail without a token (401)
+  ok   the experiments that stop shared brokers (D1 D2 O1 O2 O4) refuse to run without EX11_DISRUPTIVE=1 (K.6b)
 ==> The verification groups
   ok   both group readers ran to the end and left their groups
   ok   the verification groups are deleted (as ex-11-kafka-markets-console-bff)
