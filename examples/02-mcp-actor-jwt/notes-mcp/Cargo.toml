@@ -1,0 +1,32 @@
+# 02-mcp-actor-jwt's MCP server. Its own workspace, not a member of the root one:
+# the root Cargo.toml and Cargo.lock are image inputs of 11-kafka-markets, so a
+# member here would rebuild and re-pin that example's images (docs/adr/0002, decision 10).
+[workspace]
+
+[package]
+name = "notes-mcp"
+description = "02-mcp-actor-jwt: a tiny MCP server with one read tool and one write tool"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.89"
+publish = false
+repository = "https://github.com/archistrate/archistrate-workloads"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+rmcp = { version = "3.17", default-features = false, features = ["macros", "server", "transport-streamable-http-server"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "json"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+serde_json = "1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+strip = true
+lto = false

@@ -1,0 +1,58 @@
+# ---------------------------------------------------------------------------
+# notes-agent and the MCP server it uses. Every call carries the agent's OWN
+# identity: Substrate's egress gateway replaces a placeholder with a short-lived
+# JWT of the executing actor (sub actor/ex-02-mcp-actor-jwt/<actor>). There is no
+# secret and no shared service account.
+#
+#   layer 1, this Agent: the model is offered list_notes only. Not a security
+#            boundary: verify.sh calls the gateway from an actor that ignores it.
+#   layer 2, egress: the sandbox reaches the origins of this Agent's MCP servers
+#            and model, nothing else. Compiled by kagent, enforced by Substrate.
+#
+# actorJwt turns off controller-side tool discovery (there is no actor yet), so the
+# kagent UI shows no tool catalog for this server.
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: notes
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  description: "The example's notebook (notes-mcp) behind agentgateway: list_notes."
+  url: http://agentgateway.agentgateway.svc.cluster.local:8080/mcp/actors/ex-02-notes
+  protocol: STREAMABLE_HTTP
+  timeout: 30s
+  actorJwt:
+    audiences: [ex-02-notes]
+    expirationSeconds: 900
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: notes-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  harnessRef:
+    name: notes-agent
+  template:
+    inline:
+      description: >-
+        archistrate-workloads example 02-mcp-actor-jwt: reads a small notebook through
+        an MCP server that authorizes the agent's own identity.
+      modelConfig:
+        name: shared-openai
+        namespace: kagent
+      systemPrompt: |
+        You are notes-agent, an example agent of the Archistrate platform.
+        You can read a small notebook with the list_notes tool. Always call it before
+        you answer a question about the notes, and quote the notes exactly.
+        You cannot change the notebook. If asked to, say so in one sentence.
+      tools:
+        - mcp:
+            server:
+              kind: RemoteMCPServer
+              name: notes
+            tools:
+              - list_notes

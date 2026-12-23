@@ -29,7 +29,7 @@ Every unit is self-contained: code, deployment, governance and tests.
 | [`templates/`](templates/) | Unit templates for the scaffolder, harvested from `examples/` |
 | [`examples/`](examples/) | Script-deployed portfolio examples (Phase E). Argo CD never auto-discovers them |
 | [`docs/adr/`](docs/adr/) | Decisions for this repo |
-| `Cargo.toml`, [`deny.toml`](deny.toml) | The Rust workspace (all Rust crates) and its license allow-list |
+| `Cargo.toml`, [`deny.toml`](deny.toml) | The root Rust workspace and the license allow-list of every workspace. A unit or example with its own image may be its own workspace ([ADR 0002](docs/adr/0002-workload-images.md), decision 10) |
 | [`scripts/images/`](scripts/images/) | Workload images: inputs tags, digest pins, the CI check ([ADR 0002](docs/adr/0002-workload-images.md)) |
 
 Each unit ships `kind`, `dev` and `prod` overlays (`deploy/envs/<env>/`) from its first PR, and CI renders all three,
@@ -51,6 +51,7 @@ See [examples/README.md](examples/README.md) for the catalog and the prerequisit
 ```bash
 scripts/lint.sh                 # shellcheck + yamllint
 scripts/render.sh kind dev prod # render every unit and example, then kubeconform
+scripts/rust.sh                 # every Cargo workspace: fmt, clippy, tests, licenses
 ```
 
 CI runs the same checks through [.github/workflows/ci.yml](.github/workflows/ci.yml).

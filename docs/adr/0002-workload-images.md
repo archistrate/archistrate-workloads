@@ -64,6 +64,13 @@ Constraints:
    own crates' compile short. Measured: a cold build took 7–8.5 minutes per architecture, a warm rebuild after a
    source change 1.6–2.5 minutes.
 
+10. **One Cargo workspace per independently released image set** (added in platform Step E.2, 2026-12-23). The root
+    `Cargo.toml` and `Cargo.lock` are inputs of the 11-kafka-markets images. A new member of the root workspace would
+    change both, so an unrelated example would rebuild, re-pin and redeploy that lab. An example or unit that shares
+    no crate with the root workspace is therefore its own workspace: an empty `[workspace]` table and its own
+    `Cargo.lock`, next to its code. `scripts/rust.sh` (CI) checks every workspace against the one `deny.toml`. The
+    cost is that dependency versions are declared per workspace.
+
 ## Consequences
 * **Builds.** A branch push builds only images whose inputs changed. Merging never rebuilds an image that is pushed,
   so the tested digest is the deployed digest; `main` only refreshes the build cache (decision 9).
