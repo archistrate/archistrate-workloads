@@ -938,6 +938,16 @@ trades/s; 2026-12-22):
 | 4,120 bars against a direct aggregation | all equal |
 | ch-sink's memory; bytes per row on disk | peak 38 MB (limit 128 Mi); ~24 |
 
+**Verified on the Mac** (arm64, Argo CD, `verify.sh` with its defaults; 2026-12-23):
+
+| Check | Result |
+|---|---|
+| Kafka → table, on both replicas | Kafka engine p50 2.9 s, p99 5.4 s; ch-sink p50 2.7 s, p99 5.5 s |
+| the same, after `verify.sh` stopped production and paused ch-sink | ch-sink's p99 17–23 s (its open batches wait for the next record); the Kafka engine's doesn't change |
+| each table against the auditor: fresh, after ch-sink was killed, after a pause | equal every time (36,138 to 39,009 rows), 0 duplicates, 0 missing |
+| ch-sink's memory | 17 MiB |
+| deployed with `EX11_CLICKHOUSE=0` | no ch-sink, no page, no table |
+
 **Lab consumers (K.4b, found in the build).**
 * **A supervisor, so a crash is a real exit.** The container runs `lab-consumer`, which runs the consumer as a
   child process (`lab-consumer worker`). A crash is that child's exit 137: no LeaveGroup, no commit, its TCP
