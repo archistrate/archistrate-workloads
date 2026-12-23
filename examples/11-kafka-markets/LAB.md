@@ -96,7 +96,7 @@ D1 (`acks` against a dead leader) and D2 (`min.insync.replicas`, quorum loss) ar
 | **D2** | `min.insync.replicas=2`, and one broker goes, then another. Which error does whom get? | `--second stop`, `--second cut` | 7 |
 | **O2** | A broker restarts. Who gives it its partitions back, and what if they aren't equally busy? | an election, Cruise Control | 6, 12 |
 
-O4, O1, D1 and D2 take 2–5 minutes each. O2 takes 10–15, because switching Cruise Control on and off rolls all three
+O4, O1, D1 and D2 take 2–4 minutes each. O2 takes 12, because switching Cruise Control on and off rolls all three
 brokers each time; it needs the platform repo next to this one (`scripts/kafka/`).
 
 **If something goes wrong.** Each script puts the cluster back when it exits, also after a failure or Ctrl-C, and a
@@ -109,7 +109,8 @@ experiments/restore-brokers.sh --check    # only check: brokers, ISRs, Kafka CR,
 
 **Kafka 4.3 against the book.** Without ZooKeeper the controllers are the brokers' own Raft quorum, so losing two of
 three combined nodes also stops every election (D2). KRaft notices a dead broker by its missing heartbeats
-(`broker.session.timeout.ms`, 9 s), not by a closed session.
+(`broker.session.timeout.ms`, 9 s), not by a closed session. A broker that restarts faster than that follows its
+leaders again before the controller has noticed that it was gone (O4).
 
 ## Replay
 
@@ -148,7 +149,7 @@ the console's Brokers panel.
 
 ## Runs worth keeping
 
-From the verify session of K.6a (2026-12-22, kind on a Mac mini, three brokers). The results files aren't in Git, so the
+From the verify sessions of K.6a and K.6b (2026-12-22, kind on a Mac mini, three brokers). The results files aren't in Git, so the
 numbers are here. The explanations say what the evidence shows; the ones in your own results files are yours to write.
 
 ### Groups: three ways to disappear
@@ -254,6 +255,79 @@ exact and silent: no error, no log line, only the counter `numRowsDroppedByWater
 
 **Explanation.** The state holds what arrived during twice the delay, plus the open windows, and then stops growing: what
 leaves equals what arrives. It even shrinks here, because trading slows down after the open.
+
+### Brokers: a stop is not a crash (O4)
+
+The leader of one of three partitions goes away. A probe writes without retries, a normal producer with them:
+
+| | New leader after | acks=1: its partition, the others | acks=all: its partition, the others | A producer with retries |
+|---|---|---|---|---|
+| SIGTERM | 0.2 s | 0 s, 0 s | 0 s, 0 s | waits 0.1 s at most |
+| SIGKILL | 7.6 s | 7.8 s, 0 s | 7.8 s, **4.3 s** | waits 7.9 s at most, no error, nothing lost or twice |
+
+**Explanation.** A stopped broker hands its partitions over first. A crashed one can't, and the controller waits for
+`broker.session.timeout.ms` before it believes it. acks=all needs every in-sync replica, and the dead broker is still one of
+them on every partition, so even healthy leaders can't confirm anything.
+
+**The other partitions didn't wait for the controller.** The container was restarted at once, and 4.6 s after the crash the
+new process followed the leaders again, while the controller was still refusing to register it because its predecessor's
+session was alive. Nobody had taken it out of the ISRs, so its fetches counted. Our first explanation, "until the session
+times out, everywhere", was wrong, and the check that was supposed to prove it passed by a tenth of a second.
+**Takeaway:** when a number holds but doesn't fit the explanation, the explanation is what needs work.
+
+### Brokers: one down for maintenance (O1)
+
+| Broker | Leads: before / down / back | Under-replicated: before / down / back |
+|---|---|---|
+| 0, stopped for 50 s | 41 / – / 0 | 0 / – / 0 |
+| 1 | 42 / 65 / 65 | 0 / 65 / 0 |
+| 2 | 46 / 64 / 64 | 0 / 64 / 0 |
+
+**Explanation.** With RF 3 on three brokers, every partition misses a replica, so each survivor reports as many as it leads.
+60,000 events with acks=all went through meanwhile, none lost or twice: two in-sync replicas are enough. 5 s after the
+broker was allowed back, everything was in sync again, and it led nothing: replicas return, leadership doesn't.
+
+### Delivery: what the producer was told (D1)
+
+The leader loses its followers for 15 s, goes on taking writes, and crashes. 18,000 events per producer:
+
+| | Told "written" | In the topic | Lost | Longest wait of a record |
+|---|---|---|---|---|
+| acks=0 | nothing | 16,316 | 1,684 | 0.4 s |
+| acks=1 | 18,000 | 16,317 | 1,683 | 0.6 s |
+| acks=all, idempotent | 18,000 | 18,000 | 0 | 15.4 s |
+
+**Explanation.** The new leader started at offset 1,454, because that was all it had. When the old one came back, it cut its
+log to offset 1,454: the confirmed records existed once, and that copy was the wrong one. acks=all wasn't safer
+by luck. It confirmed nothing for 15 s, and that wait is the price.
+
+### Delivery: two brokers down, two different failures (D2)
+
+`min.insync.replicas=2`. One broker down: no write fails. Then a second one, for 30 s:
+
+| The second one | acks=all | acks=1 |
+|---|---|---|
+| is stopped | refused at once on every partition: `NOT_ENOUGH_REPLICAS` | accepted everywhere |
+| loses its network | times out on every partition | times out where it led, accepted elsewhere |
+
+**Explanation.** A stopped broker leaves the ISRs on its way out, so the survivor knows that it is alone. One that
+vanishes stays in them, because removing it takes a controller, and the quorum went with it: one of three voters is no majority.
+Same number of brokers, but a producer sees an error in one case and silence in the other.
+
+### Brokers: even counts, uneven load (O2)
+
+After a restart, broker 0 led none of its partitions; an election gave them all back. Then a busy topic with its leaders
+8-2-2 and an idle one with 0-6-6:
+
+| Broker | Leads of their 24 partitions | Share of the records | After Cruise Control: leads | Share of the records |
+|---|---|---|---|---|
+| 0 | 8 | 64% | 4 | 29% |
+| 1 | 8 | 17% | 10 | 35% |
+| 2 | 8 | 19% | 10 | 36% |
+
+**Explanation.** Every broker leads eight partitions, and every leader is the preferred one, so an election has nothing to do.
+Only something that measures the load sees the problem. Cruise Control moved four leaderships and no data, and the counts are
+uneven now because the load is even.
 
 ### Replay: a stream without its checkpoint (R2)
 

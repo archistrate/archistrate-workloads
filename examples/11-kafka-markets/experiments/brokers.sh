@@ -113,9 +113,9 @@ xp_brokers_sample_stop() {
   if [[ -n "$XP_BK_SAMPLER" ]]; then kill "$XP_BK_SAMPLER" 2>/dev/null || true; fi
   XP_BK_SAMPLER=""
 }
-xp_brokers_series() { # <csv> <column>: {"<broker>": [[t, value]...]}, only while it answered
+xp_brokers_series() { # <csv> <column>: {"<broker>": [[t, value]...]}, only while it answered in full
   jq -Rsc --arg c "$2" 'split("\n") | map(select(. != "") | split(",")) | .[0] as $h | ($h | index($c)) as $i
-    | [.[1:][] | select(.[2] == "true") | {b: .[1], t: (.[0] | tonumber), v: (.[$i] | tonumber? // null)}]
+    | [.[1:][] | select(.[2] == "true") | {b: .[1], t: (.[0] | tonumber), v: (.[$i] | tonumber? // null)} | select(.v != null)]
     | group_by(.b) | map({key: .[0].b, value: map([.t, .v])}) | from_entries' "$1"
 }
 
