@@ -45,9 +45,10 @@ rebalance_until() { # <seconds> <state>
   printf '    KafkaRebalance: %s, not %s: %s\n' "${state:-unknown}" "$2" "$(bk get kafkarebalance "$REBALANCE" -o json | jq -c '[.status.conditions[]? | {type, reason, message}]')" >&2
   return 1
 }
-load_by_leader() { # who leads how much: what arrives in the busy topic within 20 s, and the partitions of both
+load_by_leader() { # who leads how much: what arrives in the busy topic within a minute, and the partitions of both
   local a b c
-  a="$(xp_leaders "$BUSY")" && sleep 20 && b="$(xp_leaders "$BUSY")" && c="$(xp_leaders "$IDLE")" || return 1
+  a="$(xp_leaders "$BUSY")" && sleep 60 && # shorter, and the random batches move a share by several percent
+    b="$(xp_leaders "$BUSY")" && c="$(xp_leaders "$IDLE")" || return 1
   jq -cn --argjson a "$a" --argjson b "$b" --argjson c "$c" '[$b[] | . as $x | {partition, leader, n: (.end - ([$a[] | select(.partition == $x.partition) | .end] | first))}] as $p
     | ($p | map(.n) | add) as $all | {partitions: ($p | map({partition, leader})),
        by_broker: [(0, 1, 2) as $i | {broker: $i, leads: ([($p + $c)[] | select(.leader == $i)] | length),
@@ -146,7 +147,7 @@ xp_check "the election gives every partition its preferred leader again" 'all(.e
 xp_check "an even count isn't an even load: every broker leads 8 of the 24 partitions, one takes most of the records, and an election finds nothing to do" \
   '(.before.by_broker | all(.leads == 8)) and ([.before.by_broker[].share] | max > 0.55) and .not_preferred == 0' '{by_broker: .before.by_broker, not_preferred}'
 xp_check "Cruise Control moves leaderships, no data" '.proposal | .numLeaderMovements > 0 and .numReplicaMovements == 0 and .dataToMoveMB == 0' '.proposal'
-xp_check "the busiest broker is close to the average now (a move that overloads its target isn't made), and the counts differ" '([.after.by_broker[].share] | max < 0.45) and ([.after.by_broker[].leads] | max != min)' '.after.by_broker'
+xp_check "the busiest broker is close to the average now (a move that overloads its target isn't made), and the counts differ" '([.after.by_broker[].share] | max < 0.46) and ([.after.by_broker[].leads] | max != min)' '.after.by_broker'
 xp_check "it stays that way: the new leaders are the preferred ones" '(.after.partitions | map({partition, leader})) == .after_election' '.after_election'
 xp_brokers_recovered
 

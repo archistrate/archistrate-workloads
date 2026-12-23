@@ -46,7 +46,7 @@ if (( disruptive )) && [[ "${EX11_DISRUPTIVE:-}" != 1 ]]; then
   printf 'Error: %s stop brokers of the shared Kafka cluster: set EX11_DISRUPTIVE=1.\n' "${THEMES[brokers]}" >&2; exit 2
 fi
 
-rows=() failed=0
+rows=() failed=0 cluster=0
 for id in "${ids[@]}"; do
   printf '\n######## %s\n' "$id" >&2
   start=$SECONDS
@@ -55,8 +55,9 @@ for id in "${ids[@]}"; do
 done
 if (( disruptive )); then
   printf '\n######## the shared cluster afterwards\n' >&2
-  ./restore-brokers.sh --check || failed=$((failed + 1))
+  ./restore-brokers.sh --check || cluster=1
 fi
 printf '\n%s\n' "${rows[@]}"
 printf '%d of %d held\n' $(( ${#ids[@]} - failed )) "${#ids[@]}"
-(( failed == 0 ))
+(( cluster == 0 )) || printf 'The shared cluster is not as it should be: see its check above.\n'
+(( failed == 0 && cluster == 0 ))
