@@ -3,7 +3,7 @@
 # ex-11-kafka-markets/external-secrets-kafka-ca read on that one Secret
 # (kafka-ca-readers.yaml, platform ADR 0010); the Spark tier uses the same pattern.
 # Before everything else (sync waves): a pod waits for a missing Secret, but Strimzi doesn't.
-# It gives up on the KafkaConnect, and the connector then blocks every later try.
+# It gives up on the KafkaConnect, and the connector then blocks its next tries (8 minutes).
 apiVersion: v1
 kind: ServiceAccount
 metadata:

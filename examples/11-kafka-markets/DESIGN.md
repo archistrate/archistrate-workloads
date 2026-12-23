@@ -1024,10 +1024,10 @@ trades/s; 2026-12-23). A3 held all its checks. Rows written twice / missing:
   4–8 ms. It kills after half the time that "before" lasts, which `connect_delay` measures first on 8 batches. The fixed
   35 ms of the build always came too late on the Mac. A new connection per look took 65–107 ms, and missed the moment.
   Afterwards it reports whether the rows had landed.
-* **`KafkaConnect` needs its Secrets first.** Strimzi gives up on it at once if `kafka-cluster-ca` is missing, and the
-  connector's own reconciliation, which waits for a REST API that never comes, then holds the operator's lock whenever it
-  would try again. One deployment on the Mac was stuck like that until it was torn down. The CA's copy now syncs in
-  earlier waves than everything else ([kafka-ca.yaml](manifests/kafka-ca.yaml)).
+* **`KafkaConnect` needs its Secrets first.** Strimzi gives up on it at once if `kafka-cluster-ca` is missing. The
+  connector's own reconciliation then holds the operator's lock while it waits for a REST API that isn't there, so the
+  next tries are skipped. One deployment on the Mac lost this race and got its worker only after 8 minutes. The CA's copy
+  now syncs in earlier waves than everything else ([kafka-ca.yaml](manifests/kafka-ca.yaml)).
 * **Deleting and re-creating `KafkaConnect` can take 5 minutes.** If the operator is waiting for a worker pod when the
   resource is deleted, it handles the new one only after that wait has timed out. It recovers by itself.
 * `trades_connect` keeps the rows that A3 made appear twice until its repair (`ch-sink schema repair`,
