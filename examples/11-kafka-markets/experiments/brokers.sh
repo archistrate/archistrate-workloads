@@ -29,6 +29,7 @@
 #   xp_victim <topic> [group]        a leader that is neither the active controller nor the group's coordinator
 #   xp_leader_changes <topic>        who took over which partition, when: from the brokers' logs
 #   xp_truncations <topic>           where a broker cut its log when it came back
+#   xp_follows_again <id> <topic>    when a restarted broker began to follow again
 #   xp_probe <topic> <seconds> <acks...> / xp_probe_end   writes without retries: ex11-lab probe
 #   xp_kafka <tool> [args]           a Kafka CLI tool as super user (platform scripts/kafka/kafka-cli.sh)
 # ---------------------------------------------------------------------------
@@ -151,6 +152,11 @@ xp_truncations() { # <topic>: [{at, broker, partition, offset}]
   _xp_broker_logs "Truncating partition $1-[0-9]+ with" | jq -Rsc 'split("\n") | map(select(. != "")
     | capture("^(?<b>[0-9]) (?<at>[^ ]+) .*Truncating partition [^ ]+-(?<p>[0-9]+) with TruncationState\\(offset=(?<o>[0-9]+)")
     | {at, broker: (.b | tonumber), partition: (.p | tonumber), offset: (.o | tonumber)}) | sort_by(.at)'
+}
+# A restarted broker follows as soon as it has read the metadata, although the controller refuses to register it
+# while its old session lives. It is still in the ISRs, so its fetches count at once.
+xp_follows_again() { # <broker id> <topic>: when it began to follow a partition with nothing before: ["<at>"...], oldest first
+  _xp_broker_logs "Follower $2-[0-9]+ .*Previous leader None" | jq -Rsc --arg b "$1" 'split("\n") | map(select(startswith($b + " ")) | split(" ")[1]) | sort'
 }
 
 # ---------------------------------------------------------------- faults

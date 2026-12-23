@@ -1020,7 +1020,7 @@ K.6b, P10 before K.7b.
   the Application stayed `OutOfSync` for as long as we watched: RollingSync reacts to a new Git revision, not to a new
   spec (argoproj/argo-cd#30556). The script therefore starts the sync operation, as `cnpg-backups.sh` does, and the Git
   switch planned as the fallback isn't needed.
-* **As built.** On: 3 minutes, off: 4 minutes (local). Cruise Control uses about 180 MiB, not 0.75 GiB. `off` also
+* **As built.** On: 3 minutes, off: 4 minutes (local); 2 minutes each on the Mac. Cruise Control uses about 200 MiB, not 0.75 GiB. `off` also
   deletes its three topics.
 
 **Checked live on 2026-12-20 (previously open):**
@@ -1162,7 +1162,7 @@ in six stages, and the script does stages 2–5:
 | O1 | Operations | A broker stopped for maintenance shrinks every ISR (each survivor reports as many under-replicated partitions as it leads); a restart expands them, but the leadership stays away | cordon + delete a broker (disruptive) | the brokers' own metrics every 1–2 s | 6, 13 | K.6b |
 | O2 | Operations | After a restart, leadership is skewed until a preferred-leader election runs; that restores the planned leaders, not an even load: where they put a busy topic on one broker, a Cruise Control `KafkaRebalance` moves leaderships by measured load | `kafka-leader-election`, then `scripts/kafka/cruise-control.sh on` + `KafkaRebalance` (disruptive: the switch rolls the brokers) | leaders and share of the records per broker | 12 | K.6b |
 | O3 | Operations | Lag agrees across Kafka Exporter, the Admin API and the auditor's end-to-end latency | — | three sources | 13 | K.6a |
-| O4 | Operations (broker failures) | A clean stop hands the leadership over in under a second. A crash stops writes until the controller misses the heartbeats (`broker.session.timeout.ms`, 9 s): at acks=1 on the partitions it led, at acks=all **on every partition**, because it is in every ISR; consumers stall everywhere too (the high watermark stands still). Producers with retries see latency and lose nothing | SIGTERM, then SIGKILL to the leader (disruptive) | write probe without retries, leader epochs from the brokers' logs, the consumer's timeline | 6, 7 | K.6b |
+| O4 | Operations (broker failures) | A clean stop hands the leadership over in under a second. A crash stops writes until the controller misses the heartbeats (`broker.session.timeout.ms`, 9 s): at acks=1 on the partitions it led, at acks=all **on every partition**, because it is in every ISR (the others return earlier if the broker restarts and follows again first); consumers stall everywhere too (the high watermark stands still). Producers with retries see latency and lose nothing | SIGTERM, then SIGKILL to the leader (disruptive) | write probe without retries, leader epochs from the brokers' logs, the consumer's timeline | 6, 7 | K.6b |
 
 **Kafka 4.3 vs the book** (each LAB.md entry notes it):
 * KRaft only: no ZooKeeper in ch. 6 or 12.
@@ -1285,6 +1285,7 @@ way back on its own.
     had members before has them again.
 * **What a dead broker takes with it.** The original O4 expected only the partitions it led to stop. With RF 3 on three
   brokers it is in every ISR, so acks=all stops everywhere until the controller fences it, and so do the consumers.
+  (Or until it follows again: see "Found in the verify" below.)
 * **Two brokers down is two different failures.** Stopped, the second one leaves the ISRs before it goes:
   `NOT_ENOUGH_REPLICAS`. Gone without a word, it stays in them, because the quorum that could remove it went with it:
   timeouts.
@@ -1306,6 +1307,21 @@ way back on its own.
   the producer is the honest number.
 * **A run's progress reports no longer wait for their acknowledgement.** The leader of the state topic may be the broker
   that was just stopped, and the run stood still with it.
+
+**Found in the verify (K.6b).**
+* **A crashed broker holds up acks=all until it is fenced or until it follows again, whichever comes first.** The kubelet
+  restarts the container within a second or two. About 5 s after the crash the new process has read the metadata and
+  fetches from the leaders, while the controller still refuses to register it (`DUPLICATE_BROKER_REGISTRATION`: the old
+  session lives for up to 9 s). It was never taken out of the ISRs, so its fetches count, and the high watermark moves
+  again. The partitions it led itself have no such shortcut: they wait for the election. O4 measures both times.
+* **The write probe ended an outage too early.** It took the time at which the next successful write was *sent*. Behind an
+  unanswered acks=all request that write waits in line, for longer than its own timeout, so an outage of 5 s looked like
+  2.6 s. An outage now ends with an acknowledgement.
+* **An experiment must not need Kafka during its own fault.** D1 set a timeline marker while a broker was cut off from its
+  followers. A marker writes to the audit topic, which that broker led: 504, and the script stopped (and restored). The
+  marker now comes before the fault.
+* **O2 measured a load for 20 s**, and the random batches of keyless records put a broker's share within 0.002 of the
+  limit. It is a minute now.
 
 **Worked example: G6, stop one of two consumers** (the owner's scenario; built in K.4, so the levers are proven
 before K.6):
