@@ -13,19 +13,27 @@
 #   ex_kc_role_ensure <role> [description]   create a realm role if missing
 #   ex_kc_role_delete <role>                 delete a realm role if present
 #   ex_kc_role_exists <role>                 exit 0 if the realm role exists
+#   ex_kc_role_to_token <role>               let the role reach the `groups` claim of tokens:
+#                                            operator-created clients have
+#                                            fullScopeAllowed=false, so a role that scope
+#                                            microprofile-jwt doesn't map is left out
+#   ex_kc_group_ensure <group> <role...>     create a realm group that grants realm roles
+#   ex_kc_group_delete <group>               delete a realm group if present
 #   ex_kc_sa_grant <clientId> <role...>      grant realm roles to a client's service account
 #   ex_kc_sync_realm [args...]               run the platform's realm sync (kind)
 #   ex_kc_user_id <username>                 the user's id (Keycloak `sub`), empty if absent
 #   ex_kc_user_ensure <user> <pw> <group...> create or update a throwaway user (verified
 #                                            example.com email, no required actions),
 #                                            set its password, join the groups
+#   ex_kc_user_join <username> <group>       add the user to a group
+#   ex_kc_user_leave <username> <group>      remove the user from a group
 #   ex_kc_user_delete <username>             delete the user if present
 #
 #   EX_KC_NAMESPACE  keycloak   EX_KC_REALM  platform
 # Each kcadm call starts a JVM. Call ex_kc_login once in the script's own shell
 # (not inside $(...)) first, so the pod lookup and login happen only once.
-# Realm roles an example creates are named ex-<NN-name>-* so its
-# ex_extra_leftovers can find them.
+# Realm roles and groups an example creates are named ex-<NN-name>-* so its
+# ex_extra_leftovers can find them (ex_kc_example_roles, ex_kc_example_groups).
 # ---------------------------------------------------------------------------
 
 # shellcheck source=config.sh
@@ -52,9 +60,10 @@ ex_kc_login() {
 # kcadm writes progress to stderr; show it only when a call fails.
 ex_kcadm() {
   [[ "${1:-}" == "config" ]] || ex_kc_login
-  local errf rc=0
+  local errf rc=0 stdin=()
   errf="$(mktemp)"
-  kubectl -n "$EX_KC_NAMESPACE" exec "$_EX_KC_POD" -- /opt/keycloak/bin/kcadm.sh "$@" \
+  [[ " $* " == *" -f - "* ]] && stdin=(-i)
+  kubectl -n "$EX_KC_NAMESPACE" exec "${stdin[@]}" "$_EX_KC_POD" -- /opt/keycloak/bin/kcadm.sh "$@" \
     --config "$_EX_KC_CONFIG" 2>"$errf" || rc=$?
   (( rc == 0 )) || cat "$errf" >&2
   rm -f "$errf"
@@ -79,6 +88,45 @@ ex_kc_role_delete() {
   ex_ok "realm role $role deleted"
 }
 
+ex_kc_role_to_token() {
+  local role="$1" scope
+  scope="$(ex_kcadm get client-scopes -r "$EX_KC_REALM" --fields id,name \
+    | jq -r '.[] | select(.name == "microprofile-jwt") | .id')"
+  [[ -n "$scope" ]] || ex_die "client scope microprofile-jwt not found in realm $EX_KC_REALM."
+  # Adding a mapping that exists is a no-op. Deleting the role removes it.
+  ex_kcadm get "roles/$role" -r "$EX_KC_REALM" | jq -c '[.]' \
+    | ex_kcadm create "client-scopes/$scope/scope-mappings/realm" -r "$EX_KC_REALM" -f - >/dev/null
+  ex_ok "realm role $role reaches the groups claim"
+}
+
+# _ex_kc_group_id <group>: the id of a top-level realm group, empty if absent.
+_ex_kc_group_id() {
+  ex_kcadm get groups -r "$EX_KC_REALM" --fields id,name \
+    | jq -r --arg g "$1" '.[] | select(.name == $g) | .id' | head -1
+}
+
+ex_kc_group_ensure() {
+  local group="$1" role; shift
+  if [[ -n "$(_ex_kc_group_id "$group")" ]]; then
+    ex_ok "group $group exists"
+  else
+    ex_kcadm create groups -r "$EX_KC_REALM" -s "name=$group" >/dev/null
+    ex_ok "group $group created"
+  fi
+  for role in "$@"; do
+    ex_kcadm add-roles -r "$EX_KC_REALM" --gname "$group" --rolename "$role" >/dev/null
+    ex_ok "group $group grants $role"
+  done
+}
+
+ex_kc_group_delete() {
+  local group="$1" gid
+  gid="$(_ex_kc_group_id "$group")"
+  if [[ -z "$gid" ]]; then ex_ok "group $group already absent"; return 0; fi
+  ex_kcadm delete "groups/$gid" -r "$EX_KC_REALM" >/dev/null
+  ex_ok "group $group deleted"
+}
+
 ex_kc_sa_grant() {
   local client="$1"; shift
   local role
@@ -94,13 +142,19 @@ ex_kc_example_roles() {
     | grep -E "^ex-$EX_NAME(-|$)" | sed 's/^/keycloak realm role /' || true
 }
 
+# ex_kc_example_groups: realm groups named ex-<NN-name>-* (for ex_extra_leftovers).
+ex_kc_example_groups() {
+  ex_kcadm get groups -r "$EX_KC_REALM" --fields name --format csv --noquotes \
+    | grep -E "^ex-$EX_NAME(-|$)" | sed 's/^/keycloak group /' || true
+}
+
 ex_kc_user_id() {
   ex_kcadm get users -r "$EX_KC_REALM" -q "username=$1" -q exact=true --fields id --format csv --noquotes | head -1
 }
 
 ex_kc_user_ensure() {
   local username="$1" password="$2"; shift 2
-  local uid group gid fields
+  local uid group fields
   fields=(-s enabled=true -s "email=$username@example.com" -s emailVerified=true
           -s "firstName=Example" -s "lastName=$EX_NAME" -s 'requiredActions=[]')
   uid="$(ex_kc_user_id "$username")"
@@ -114,14 +168,32 @@ ex_kc_user_ensure() {
     ex_ok "Keycloak user $username exists"
   fi
   ex_kcadm set-password -r "$EX_KC_REALM" --userid "$uid" --new-password "$password" >/dev/null
-  for group in "$@"; do
-    gid="$(ex_kcadm get groups -r "$EX_KC_REALM" --fields id,name \
-      | jq -r --arg g "$group" '.[] | select(.name == $g) | .id' | head -1)"
-    [[ -n "$gid" ]] || ex_die "Keycloak group $group not found in realm $EX_KC_REALM."
-    ex_kcadm update "users/$uid/groups/$gid" -r "$EX_KC_REALM" -s "realm=$EX_KC_REALM" -s "userId=$uid" \
-      -s "groupId=$gid" -n >/dev/null
-    ex_ok "Keycloak user $username in group $group"
-  done
+  for group in "$@"; do ex_kc_user_join "$username" "$group"; done
+}
+
+# _ex_kc_membership <username> <group>: the admin API path of the membership.
+_ex_kc_membership() {
+  local uid gid
+  uid="$(ex_kc_user_id "$1")"
+  [[ -n "$uid" ]] || ex_die "Keycloak user $1 not found in realm $EX_KC_REALM."
+  gid="$(_ex_kc_group_id "$2")"
+  [[ -n "$gid" ]] || ex_die "Keycloak group $2 not found in realm $EX_KC_REALM."
+  printf 'users/%s/groups/%s\n' "$uid" "$gid"
+}
+
+ex_kc_user_join() {
+  local path uid
+  path="$(_ex_kc_membership "$1" "$2")"
+  uid="${path#users/}"; uid="${uid%%/*}"
+  ex_kcadm update "$path" -r "$EX_KC_REALM" -s "realm=$EX_KC_REALM" -s "userId=$uid" -s "groupId=${path##*/}" -n >/dev/null
+  ex_ok "Keycloak user $1 in group $2"
+}
+
+ex_kc_user_leave() {
+  local path
+  path="$(_ex_kc_membership "$1" "$2")"
+  ex_kcadm delete "$path" -r "$EX_KC_REALM" >/dev/null
+  ex_ok "Keycloak user $1 not in group $2"
 }
 
 ex_kc_user_delete() {

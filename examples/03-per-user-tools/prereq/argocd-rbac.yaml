@@ -1,0 +1,50 @@
+# Admin-applied by deploy.sh (pre-tenancy compromise): the Argo CD controller's
+# rights in the example's namespace. The namespace itself is a platform-owned
+# kagent agent namespace (platform ADR 0008: kagent tier prereq/namespaces.yaml),
+# so this example doesn't create or delete it.
+# Only the kinds this example syncs (the examples AppProject whitelist is the outer limit).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argocd-appcontroller-ns
+  namespace: ex-03-per-user-tools
+  labels:
+    examples.platform.archistrate.dev/name: 03-per-user-tools
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["ate.dev"]
+    resources: ["workerpools"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["api.kagent.dev"]
+    resources: ["harnesses", "agents", "remotemcpservers"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argocd-appcontroller-ns
+  namespace: ex-03-per-user-tools
+  labels:
+    examples.platform.archistrate.dev/name: 03-per-user-tools
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argocd-appcontroller-ns
+subjects:
+  - kind: ServiceAccount
+    name: argocd-application-controller
+    namespace: argocd
