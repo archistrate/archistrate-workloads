@@ -3,6 +3,7 @@
 //! 4-decimal grid (DESIGN §3.3), so OHLC from the lake equals OHLC from Kafka
 //! exactly (K.5's reconciliation).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -14,18 +15,11 @@ use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use chrono::{DateTime, NaiveDate, Timelike};
 use ex11_common::events::{Meta, Quote, Side, Trade};
+use ex11_common::sink::{self, Event, Origin};
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::WriterProperties;
-
-/// The Kafka coordinates of a row.
-#[derive(Debug, Clone, Copy)]
-pub struct Origin {
-    pub partition: i32,
-    pub offset: i64,
-    pub timestamp_ms: i64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entity {
@@ -92,6 +86,31 @@ pub fn place(meta: &Meta) -> Result<(String, u8)> {
     let t = DateTime::parse_from_rfc3339(&meta.event_time)
         .with_context(|| format!("bad event_time {}", meta.event_time))?;
     Ok((meta.sim_date.clone(), t.hour() as u8))
+}
+
+/// A batch's rows per (sim_date, hour): one object each.
+#[derive(Default)]
+pub struct Hours(pub BTreeMap<(String, u8), Rows>);
+
+impl sink::Rows for Hours {
+    fn add(&mut self, event: Event, at: Origin) -> Result<()> {
+        let (meta, entity) = match &event {
+            Event::Trade(t) => (&t.meta, Entity::Trade),
+            Event::Quote(q) => (&q.meta, Entity::Quote),
+        };
+        let rows = self
+            .0
+            .entry(place(meta)?)
+            .or_insert_with(|| Rows::new(entity));
+        match &event {
+            Event::Trade(t) => rows.push_trade(t, at),
+            Event::Quote(q) => rows.push_quote(q, at),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.0.values().map(Rows::len).sum()
+    }
 }
 
 /// The columns of one (date, hour) group of a batch.

@@ -1,15 +1,15 @@
-//! The consumer thread, the upload worker and the state they share (DESIGN §7.1).
+//! The consumer thread and the state it shares with the writer (DESIGN §7.1).
 //!
 //! * The consumer thread polls a `BaseConsumer` (every 200 ms even while paused,
 //!   so the member never exceeds `max.poll.interval.ms`), applies the spec, cuts
-//!   deterministic batches and hands closed ones to the upload worker.
-//! * The upload worker writes a batch's objects (and its poison records to the
-//!   topic's DLQ), then stores and commits the offset after the batch. One batch
-//!   at a time, in order, so a partition's commits never skip a batch.
-//! * Backpressure: when `upload_queue` closed batches wait, the consumer thread
+//!   deterministic batches and hands closed ones to the writer (`writer.rs`).
+//! * The writer writes a batch to the destination, then stores and commits the
+//!   offset after the batch. One batch at a time, in order, so a partition's
+//!   commits never skip a batch.
+//! * Backpressure: when `queue` closed batches wait, the consumer thread
 //!   pauses its partitions until the queue drains.
 //! * A revoke drops the revoked partitions' open batches (the new owner replays
-//!   them from the committed offset) and commits what was uploaded; queued
+//!   them from the committed offset) and commits what was written; queued
 //!   batches of a revoked partition are skipped (their epoch is stale).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -18,26 +18,20 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use aws_sdk_s3::error::DisplayErrorContext;
-use aws_sdk_s3::primitives::ByteStream;
-use ex11_common::control::{GroupProtocol, LakeSinkKnobs, LakeSinkSpec};
-use ex11_common::kafka::KafkaEnv;
-use ex11_common::lake::ObjectName;
-use ex11_common::plane::SpecView;
-use ex11_common::{schemas, topics};
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext, Rebalance};
 use rdkafka::error::KafkaResult;
-use rdkafka::message::{BorrowedMessage, Header, Headers, Message, OwnedHeaders};
-use rdkafka::producer::{FutureProducer, FutureRecord};
+use rdkafka::message::{BorrowedMessage, Headers, Message};
 use rdkafka::{ClientContext, Statistics, TopicPartitionList};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, watch};
 use tracing::{error, info, warn};
 
-use crate::batch::{Batch, Batcher, Body, Limits, Poison, Record};
-use crate::rows;
-
-pub const COMPONENT: &str = "lake-sink";
+use super::batch::{Batch, Batcher, Body, Event, Limits, Poison, Record, Rows};
+use super::{Flow, SinkKnobs};
+use crate::control::GroupProtocol;
+use crate::kafka::KafkaEnv;
+use crate::plane::SpecView;
+use crate::{schemas, topics};
 
 /// One partition as librdkafka's statistics see it (−1 = unknown).
 #[derive(Debug, Clone, Copy)]
@@ -54,12 +48,13 @@ pub struct Counters {
     pub quotes: AtomicU64,
     pub poison: AtomicU64,
     pub batches: AtomicU64,
-    pub objects: AtomicU64,
     pub rows: AtomicU64,
     pub bytes: AtomicU64,
-    pub upload_errors: AtomicU64,
+    pub write_errors: AtomicU64,
     pub dropped_batches: AtomicU64,
     pub commits: AtomicU64,
+    /// The destination's own counters (`Destination::COUNTS`).
+    pub extra: Mutex<BTreeMap<&'static str, u64>>,
 }
 
 impl Counters {
@@ -70,12 +65,28 @@ impl Counters {
 
 pub type SinkConsumer = BaseConsumer<SinkCtx>;
 
+/// The settings in force: what the framework needs of them, and all of them for the status.
+#[derive(Debug, Clone)]
+pub struct Effective {
+    pub flow: Flow,
+    pub json: Value,
+}
+
+impl Effective {
+    pub fn of<K: SinkKnobs>(k: &K) -> Self {
+        Self {
+            flow: k.flow(),
+            json: serde_json::to_value(k).unwrap_or_default(),
+        }
+    }
+}
+
 pub struct Shared {
     pub group: String,
-    pub knobs: RwLock<LakeSinkKnobs>,
+    settings: RwLock<Effective>,
     pub generation: AtomicU64,
     pub spec_error: Mutex<Option<String>>,
-    pub upload_error: Mutex<Option<String>>,
+    pub write_error: Mutex<Option<String>>,
     epochs: Mutex<HashMap<(String, i32), u64>>,
     revoked: Mutex<Vec<(String, i32)>>,
     pub assigned: Mutex<BTreeSet<(String, i32)>>,
@@ -95,23 +106,23 @@ pub struct Shared {
     pub changed: Notify,
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Shared {
     pub fn new(
         group: String,
-        knobs: LakeSinkKnobs,
+        settings: Effective,
         generation: u64,
         events: mpsc::UnboundedSender<(String, Value)>,
     ) -> Arc<Self> {
         Arc::new(Self {
             group,
-            knobs: RwLock::new(knobs),
+            settings: RwLock::new(settings),
             generation: AtomicU64::new(generation),
             spec_error: Mutex::default(),
-            upload_error: Mutex::default(),
+            write_error: Mutex::default(),
             epochs: Mutex::default(),
             revoked: Mutex::default(),
             assigned: Mutex::default(),
@@ -130,8 +141,8 @@ impl Shared {
         })
     }
 
-    pub fn knobs(&self) -> LakeSinkKnobs {
-        self.knobs.read().expect("knobs lock").clone()
+    pub fn settings(&self) -> Effective {
+        self.settings.read().expect("settings lock").clone()
     }
 
     pub fn event(&self, kind: &str, details: Value) {
@@ -212,7 +223,7 @@ impl ConsumerContext for SinkCtx {
             for (t, p) in &revoked {
                 self.shared.revoke(t, *p);
             }
-            // Commit what was uploaded before the partitions move (DESIGN §7.1).
+            // Commit what was written before the partitions move (DESIGN §7.1).
             let commit = match c.commit_consumer_state(CommitMode::Sync) {
                 Ok(()) => "ok".to_owned(),
                 Err(e) => e.to_string(),
@@ -248,12 +259,10 @@ impl ConsumerContext for SinkCtx {
     }
 
     fn commit_callback(&self, result: KafkaResult<()>, _offsets: &TopicPartitionList) {
-        match result {
-            Ok(()) => {
-                self.shared.counters.commits.fetch_add(1, Ordering::Relaxed);
-            }
-            Err(e) if e.to_string().contains("No offset") => {}
-            Err(e) => warn!(error = %e, "offset commit failed"),
+        if let Err(e) = result
+            && !e.to_string().contains("No offset")
+        {
+            warn!(error = %e, "offset commit failed");
         }
     }
 }
@@ -280,14 +289,14 @@ fn parse(v: &Validators, m: &BorrowedMessage<'_>) -> Body {
         let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("not JSON: {e}"))?;
         if m.topic() == topics::QUOTES {
             schemas::check(&v.quote, &value)?;
-            Ok(Body::Quote(
+            Ok(Body::Event(Event::Quote(
                 serde_json::from_value(value).map_err(|e| e.to_string())?,
-            ))
+            )))
         } else {
             schemas::check(&v.trade, &value)?;
-            Ok(Body::Trade(
+            Ok(Body::Event(Event::Trade(
                 serde_json::from_value(value).map_err(|e| e.to_string())?,
-            ))
+            )))
         }
     })();
     parsed.unwrap_or_else(|error| {
@@ -305,25 +314,25 @@ fn build(
     env: &KafkaEnv,
     shared: &Arc<Shared>,
     instance: &str,
-    k: &LakeSinkKnobs,
+    flow: &Flow,
 ) -> Result<Arc<SinkConsumer>> {
     let mut c = env.consumer(Some(&shared.group), true)?;
     // Static membership: a restart within the session timeout keeps the partitions.
     c.set("group.instance.id", instance)
-        .set("group.protocol", k.group_protocol.as_str())
+        .set("group.protocol", flow.group_protocol.as_str())
         .set("statistics.interval.ms", "5000")
         // librdkafka prefetches up to 64 MiB per consumer by default, and its bound counts
         // payload bytes and messages, not the buffers behind them: keep both and the fetches
-        // small, next to the open batches, in 256 Mi (the auditor was OOMKilled at 4 MiB).
+        // small, next to the open batches (the auditor was OOMKilled at 4 MiB).
         .set("queued.max.messages.kbytes", "2048")
         .set("queued.min.messages", "5000")
         .set("fetch.max.bytes", "1048576")
         .set("max.partition.fetch.bytes", "262144");
-    let protocol = match k.group_protocol {
+    let protocol = match flow.group_protocol {
         GroupProtocol::Classic => {
-            c.set("partition.assignment.strategy", k.assignor.as_str())
+            c.set("partition.assignment.strategy", flow.assignor.as_str())
                 .set("session.timeout.ms", "45000");
-            format!("classic/{}", k.assignor.as_str())
+            format!("classic/{}", flow.assignor.as_str())
         }
         // The broker assigns; KIP-848 refuses the classic group settings.
         GroupProtocol::Consumer => "consumer".to_owned(),
@@ -333,17 +342,13 @@ fn build(
             shared: shared.clone(),
         })
         .context("creating the consumer")?;
-    let mut subscribed = vec![topics::TRADES];
-    if k.quotes {
-        subscribed.push(topics::QUOTES);
-    }
-    consumer.subscribe(&subscribed).context("subscribing")?;
+    consumer.subscribe(&flow.topics).context("subscribing")?;
     *shared.protocol.write().expect("protocol lock") = protocol.clone();
-    info!(group = %shared.group, protocol, topics = ?subscribed, "consumer subscribed");
+    info!(group = %shared.group, protocol, topics = ?flow.topics, "consumer subscribed");
     Ok(Arc::new(consumer))
 }
 
-/// Pause everything, keep polling while the upload worker drains, then commit.
+/// Pause everything, keep polling while the writer drains, then commit.
 fn drain_and_commit(c: &SinkConsumer, shared: &Shared, max: Duration) {
     if let Ok(tpl) = c.assignment() {
         let _ = c.pause(&tpl);
@@ -354,19 +359,19 @@ fn drain_and_commit(c: &SinkConsumer, shared: &Shared, max: Duration) {
         let _ = c.poll(Duration::from_millis(100));
     }
     match c.commit_consumer_state(CommitMode::Sync) {
-        Ok(()) => info!("committed the uploaded offsets"),
+        Ok(()) => info!("committed the written offsets"),
         Err(e) => info!(error = %e, "final commit"),
     }
 }
 
-fn send(shared: &Shared, tx: &mpsc::UnboundedSender<Batch>, b: Batch) {
+fn send<R>(shared: &Shared, tx: &mpsc::UnboundedSender<Batch<R>>, b: Batch<R>) {
     shared.queued.fetch_add(1, Ordering::SeqCst);
     if tx.send(b).is_err() {
         shared.queued.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-fn drop_revoked(shared: &Shared, batcher: &mut Batcher) {
+fn drop_revoked<R: Rows>(shared: &Shared, batcher: &mut Batcher<R>) {
     for (t, p) in shared.take_revoked() {
         if let Some(n) = batcher.drop_partition(&t, p).filter(|n| *n > 0) {
             shared.event(
@@ -384,28 +389,28 @@ pub struct Settings {
 }
 
 /// The consumer thread; returns after `shutdown` is set and the queue drained.
-pub fn run(
+pub fn run<K: SinkKnobs, R: Rows>(
     env: KafkaEnv,
     settings: Settings,
     shared: Arc<Shared>,
-    mut spec_rx: watch::Receiver<Arc<SpecView<LakeSinkSpec>>>,
-    tx: mpsc::UnboundedSender<Batch>,
+    mut spec_rx: watch::Receiver<Arc<SpecView<K::Spec>>>,
+    tx: mpsc::UnboundedSender<Batch<R>>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let validators = Validators {
         trade: schemas::validator("trade.v1")?,
         quote: schemas::validator("quote.v1")?,
     };
-    let defaults = LakeSinkKnobs::default();
-    let mut knobs = shared.knobs();
-    let mut consumer = build(&env, &shared, &settings.instance, &knobs)?;
+    let defaults = K::default();
+    let mut now = shared.settings();
+    let mut consumer = build(&env, &shared, &settings.instance, &now.flow)?;
     *shared.consumer.write().expect("consumer lock") = Some(consumer.clone());
     shared.ready.store(true, Ordering::SeqCst);
     shared.event(
         "started",
-        json!({"group": shared.group, "effective": knobs, "rotate_wall_clock": settings.rotate_wall_clock}),
+        json!({"group": shared.group, "effective": now.json, "rotate_wall_clock": settings.rotate_wall_clock}),
     );
-    let mut batcher = Batcher::default();
+    let mut batcher = Batcher::<R>::default();
     let mut applied_pause: Option<bool> = None;
     let mut summary_at = Instant::now();
     let mut poll_errors = 0u64;
@@ -413,21 +418,22 @@ pub fn run(
         if spec_rx.has_changed().unwrap_or(false) {
             let view = spec_rx.borrow_and_update().clone();
             match defaults.apply(&view.spec) {
-                Ok(next) => {
+                Ok(knobs) => {
+                    let next = Effective::of(&knobs);
                     *lock(&shared.spec_error) = view.error.clone();
-                    if next.consumer_changes(&knobs) {
+                    if next.flow.consumer_changes(&now.flow) {
                         let dropped = batcher.drop_all();
                         drain_and_commit(&consumer, &shared, Duration::from_secs(60));
                         *shared.consumer.write().expect("consumer lock") = None;
                         shared.forget_assignment();
                         drop(consumer);
-                        consumer = match build(&env, &shared, &settings.instance, &next) {
+                        consumer = match build(&env, &shared, &settings.instance, &next.flow) {
                             Ok(c) => c,
                             Err(e) => {
                                 error!("{e:#}");
                                 *lock(&shared.spec_error) =
                                     Some(format!("rebuilding the consumer: {e:#}"));
-                                build(&env, &shared, &settings.instance, &knobs)?
+                                build(&env, &shared, &settings.instance, &now.flow)?
                             }
                         };
                         *shared.consumer.write().expect("consumer lock") = Some(consumer.clone());
@@ -435,15 +441,15 @@ pub fn run(
                         shared.event(
                             "consumer-rebuilt",
                             json!({"protocol": *shared.protocol.read().expect("protocol lock"),
-                                   "quotes": next.quotes, "dropped_records": dropped}),
+                                   "topics": next.flow.topics, "dropped_records": dropped}),
                         );
                     }
-                    knobs = next;
-                    *shared.knobs.write().expect("knobs lock") = knobs.clone();
+                    now = next;
+                    *shared.settings.write().expect("settings lock") = now.clone();
                     shared.generation.store(view.generation, Ordering::SeqCst);
                     shared.event(
                         "spec-applied",
-                        json!({"generation": view.generation, "effective": knobs}),
+                        json!({"generation": view.generation, "effective": now.json}),
                     );
                     shared.changed.notify_one();
                 }
@@ -453,8 +459,8 @@ pub fn run(
         drop_revoked(&shared, &mut batcher);
 
         let queued = shared.queued.load(Ordering::SeqCst);
-        let backpressure = knobs.running && queued >= knobs.upload_queue as usize;
-        let pause = !knobs.running || backpressure;
+        let backpressure = now.flow.running && queued >= now.flow.queue as usize;
+        let pause = !now.flow.running || backpressure;
         let reassigned = shared.assignment_changed.swap(false, Ordering::SeqCst);
         if applied_pause != Some(pause) || reassigned {
             if let Ok(tpl) = consumer.assignment()
@@ -470,12 +476,12 @@ pub fn run(
                 }
             }
             if applied_pause != Some(pause) {
-                let reason = if !knobs.running {
+                let reason = if !now.flow.running {
                     "spec"
                 } else if backpressure {
-                    "backpressure: the upload queue is full"
+                    "backpressure: the write queue is full"
                 } else {
-                    "upload queue drained"
+                    "write queue drained"
                 };
                 shared.event(
                     if pause { "paused" } else { "resumed" },
@@ -508,8 +514,8 @@ pub fn run(
                 let body = parse(&validators, &m);
                 let c = &shared.counters;
                 match &body {
-                    Body::Trade(_) => c.trades.fetch_add(1, Ordering::Relaxed),
-                    Body::Quote(_) => c.quotes.fetch_add(1, Ordering::Relaxed),
+                    Body::Event(Event::Trade(_)) => c.trades.fetch_add(1, Ordering::Relaxed),
+                    Body::Event(Event::Quote(_)) => c.quotes.fetch_add(1, Ordering::Relaxed),
                     Body::Poison(_) => c.poison.fetch_add(1, Ordering::Relaxed),
                 };
                 let rec = Record {
@@ -520,8 +526,8 @@ pub fn run(
                     body,
                 };
                 let limits = Limits {
-                    max_records: knobs.max_records,
-                    rotate_ms: i64::from(knobs.rotate_s) * 1000,
+                    max_records: now.flow.max_records,
+                    rotate_ms: i64::from(now.flow.rotate_s) * 1000,
                     wall_clock: settings.rotate_wall_clock,
                 };
                 let epoch = shared.epoch(&rec.topic, rec.partition);
@@ -540,218 +546,4 @@ pub fn run(
     drain_and_commit(&consumer, &shared, Duration::from_secs(20));
     *shared.consumer.write().expect("consumer lock") = None;
     Ok(())
-}
-
-/// A batch ready for upload.
-struct Encoded {
-    topic: String,
-    partition: i32,
-    first: i64,
-    last: i64,
-    records: u64,
-    rows: usize,
-    epoch: u64,
-    /// (key, Parquet bytes)
-    objects: Vec<(String, Vec<u8>)>,
-    poison: Vec<Poison>,
-}
-
-fn encode(b: Batch, prefix: &str) -> Result<Encoded> {
-    let rows = b.rows();
-    let mut objects = Vec::with_capacity(b.groups.len());
-    for ((sim_date, hour), group) in b.groups {
-        let name = ObjectName {
-            topic: b.topic.clone(),
-            sim_date,
-            hour,
-            partition: b.partition,
-            first: b.first,
-            last: b.last,
-        };
-        let source = [
-            ("ex11.writer", COMPONENT.to_owned()),
-            ("ex11.topic", b.topic.clone()),
-            ("ex11.partition", b.partition.to_string()),
-            ("ex11.first_offset", b.first.to_string()),
-            ("ex11.last_offset", b.last.to_string()),
-        ];
-        let bytes = rows::encode(&group.finish()?, &source)?;
-        objects.push((name.key_under(prefix), bytes));
-    }
-    Ok(Encoded {
-        topic: b.topic,
-        partition: b.partition,
-        first: b.first,
-        last: b.last,
-        records: b.records,
-        rows,
-        epoch: b.epoch,
-        objects,
-        poison: b.poison,
-    })
-}
-
-pub struct Uploader {
-    pub s3: aws_sdk_s3::Client,
-    pub bucket: String,
-    pub dlq: FutureProducer,
-    /// `raw/`, or a replay's prefix below it.
-    pub prefix: String,
-    pub shared: Arc<Shared>,
-}
-
-impl Uploader {
-    pub async fn run(self, mut rx: mpsc::UnboundedReceiver<Batch>) {
-        while let Some(b) = rx.recv().await {
-            self.handle(b).await;
-            self.shared.queued.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    fn stale(&self, e: &Encoded) -> bool {
-        if self.shared.epoch(&e.topic, e.partition) == e.epoch {
-            return false;
-        }
-        self.shared
-            .counters
-            .dropped_batches
-            .fetch_add(1, Ordering::Relaxed);
-        self.shared.event(
-            "dropped",
-            json!({"topic": e.topic, "partition": e.partition, "first": e.first, "last": e.last,
-                   "records": e.records, "reason": "revoked before upload: the new owner replays it"}),
-        );
-        true
-    }
-
-    async fn handle(&self, b: Batch) {
-        let delay = self.shared.knobs().upload_delay_ms;
-        if delay > 0 {
-            tokio::time::sleep(Duration::from_millis(u64::from(delay))).await;
-        }
-        let enc = match tokio::task::block_in_place(|| encode(b, &self.prefix)) {
-            Ok(e) => e,
-            Err(e) => {
-                // Committing later batches would skip this one's offsets: crash and replay.
-                error!("encoding a batch failed, exiting: {e:#}");
-                std::process::exit(2);
-            }
-        };
-        let mut attempt = 0u32;
-        let bytes = loop {
-            if self.stale(&enc) {
-                return;
-            }
-            match self.upload(&enc).await {
-                Ok(bytes) => break bytes,
-                Err(e) => {
-                    attempt += 1;
-                    let msg = format!(
-                        "upload of {}/{} {}-{} failed (attempt {attempt}): {e:#}",
-                        enc.topic, enc.partition, enc.first, enc.last
-                    );
-                    warn!("{msg}");
-                    self.shared
-                        .counters
-                        .upload_errors
-                        .fetch_add(1, Ordering::Relaxed);
-                    if attempt == 1 || attempt.is_multiple_of(10) {
-                        self.shared.event(
-                            "upload-failed",
-                            json!({"topic": enc.topic, "partition": enc.partition,
-                                   "first": enc.first, "last": enc.last, "attempt": attempt,
-                                   "error": format!("{e:#}")}),
-                        );
-                    }
-                    *lock(&self.shared.upload_error) = Some(msg);
-                    tokio::time::sleep(Duration::from_secs(u64::from(attempt.min(5)).pow(2))).await;
-                }
-            }
-        };
-        *lock(&self.shared.upload_error) = None;
-        // At-least-once: the offset after the batch is stored only now.
-        // rd_kafka_offset_store() stores offset + 1: pass the last offset covered.
-        let next = enc.last + 1;
-        let consumer = self.shared.consumer.read().expect("consumer lock").clone();
-        let committed = match consumer {
-            Some(c) => match c.store_offset(&enc.topic, enc.partition, enc.last) {
-                Ok(()) => {
-                    if let Err(e) = c.commit_consumer_state(CommitMode::Async) {
-                        warn!(error = %e, "commit");
-                    }
-                    Some(next)
-                }
-                Err(e) => {
-                    warn!(error = %e, topic = enc.topic, partition = enc.partition, "store_offset");
-                    None
-                }
-            },
-            None => None,
-        };
-        let c = &self.shared.counters;
-        c.batches.fetch_add(1, Ordering::Relaxed);
-        c.objects
-            .fetch_add(enc.objects.len() as u64, Ordering::Relaxed);
-        c.rows.fetch_add(enc.rows as u64, Ordering::Relaxed);
-        c.bytes.fetch_add(bytes, Ordering::Relaxed);
-        self.shared.event(
-            "uploaded",
-            json!({"topic": enc.topic, "partition": enc.partition, "first": enc.first,
-                   "last": enc.last, "records": enc.records, "rows": enc.rows, "bytes": bytes,
-                   "objects": enc.objects.iter().map(|(k, _)| k).collect::<Vec<_>>(),
-                   "dlq": enc.poison.len(), "committed": committed}),
-        );
-    }
-
-    async fn upload(&self, enc: &Encoded) -> Result<u64> {
-        let mut total = 0u64;
-        for (key, bytes) in &enc.objects {
-            self.s3
-                .put_object()
-                .bucket(&self.bucket)
-                .key(key)
-                .content_type("application/vnd.apache.parquet")
-                .body(ByteStream::from(bytes.clone()))
-                .send()
-                .await
-                .map_err(|e| anyhow::anyhow!("PUT {key}: {}", DisplayErrorContext(&e)))?;
-            total += bytes.len() as u64;
-        }
-        if self.prefix != ex11_common::lake::RAW_PREFIX {
-            return Ok(total); // a replay: the original wrote its poison records to the DLQ
-        }
-        let dlq = topics::dlq(&enc.topic);
-        for p in &enc.poison {
-            let source = format!("{}/{}/{}", enc.topic, enc.partition, p.offset);
-            let mut headers = OwnedHeaders::new_with_capacity(p.headers.len() + 3);
-            for (k, v) in &p.headers {
-                headers = headers.insert(Header {
-                    key: k,
-                    value: Some(v),
-                });
-            }
-            for (k, v) in [
-                ("ex11_error", p.error.as_str()),
-                ("ex11_source", source.as_str()),
-                ("ex11_failed_by", COMPONENT),
-            ] {
-                headers = headers.insert(Header {
-                    key: k,
-                    value: Some(v),
-                });
-            }
-            let mut rec = FutureRecord::<Vec<u8>, Vec<u8>>::to(&dlq).headers(headers);
-            if let Some(k) = &p.key {
-                rec = rec.key(k);
-            }
-            if let Some(v) = &p.payload {
-                rec = rec.payload(v);
-            }
-            self.dlq
-                .send(rec, Duration::from_secs(30))
-                .await
-                .map_err(|(e, _)| anyhow::anyhow!("writing to {dlq}: {e}"))?;
-        }
-        Ok(total)
-    }
 }

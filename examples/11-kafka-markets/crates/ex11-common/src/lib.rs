@@ -16,6 +16,8 @@ pub mod plane;
 #[cfg(feature = "s3")]
 pub mod s3;
 pub mod schemas;
+#[cfg(feature = "sink")]
+pub mod sink;
 pub mod topics;
 
 use chrono::{DateTime, SecondsFormat, Utc};

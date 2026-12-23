@@ -1,0 +1,9 @@
+{
+  "component": "ch-sink",
+  "kind": "spec",
+  "generation": 2,
+  "updated_at": "2026-12-22T18:00:00.000000Z",
+  "updated_by": "ex-11-kafka-markets-admin",
+  "spec": {"running": false, "max_records": 5000, "rotate_s": 1, "insert_delay_ms": 500, "insert_queue": 2,
+           "group_protocol": "consumer", "assignor": "range"}
+}

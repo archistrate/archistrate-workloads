@@ -1,9 +1,9 @@
-//! Deterministic batches (DESIGN §7.1). A partition's open batch closes at the
+//! Deterministic batches (DESIGN §7.1), generic over what they collect. A partition's open batch closes at the
 //! first record whose offset reaches `first + max_records`, or whose record
 //! timestamp falls in another `rotate_s` window than the batch's first record.
 //! Never on wall-clock time: a replay from the committed offset (= the end of the
-//! last uploaded batch) meets the same records and so rebuilds the same batches,
-//! and the same object names. The closing record starts the next batch, and the
+//! last written batch) meets the same records and so rebuilds the same batches,
+//! with the same names: lake-sink's object names, ch-sink's deduplication tokens. The closing record starts the next batch, and the
 //! closed batch covers `first ..= closing offset − 1`, so offsets without a
 //! record (transaction markers) never look like gaps.
 //!
@@ -15,9 +15,26 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use ex11_common::events::{Quote, Trade};
 
-use crate::rows::{Entity, Origin, Rows, place};
+use crate::events::{Quote, Trade};
+
+/// The Kafka coordinates of a row.
+#[derive(Debug, Clone, Copy)]
+pub struct Origin {
+    pub partition: i32,
+    pub offset: i64,
+    pub timestamp_ms: i64,
+}
+
+/// What a batch collects its valid records in: the destination's own form.
+pub trait Rows: Default + Send + 'static {
+    /// An error makes the record poison (valid JSON with an unusable value).
+    fn add(&mut self, event: Event, at: Origin) -> Result<()>;
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
 
 /// The limits a batch was opened with: a change applies from the next batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,9 +55,13 @@ pub struct Poison {
     pub error: String,
 }
 
-pub enum Body {
+pub enum Event {
     Trade(Trade),
     Quote(Quote),
+}
+
+pub enum Body {
+    Event(Event),
     Poison(Poison),
 }
 
@@ -52,7 +73,7 @@ pub struct Record {
     pub body: Body,
 }
 
-pub struct Batch {
+pub struct Batch<R> {
     pub topic: String,
     pub partition: i32,
     pub first: i64,
@@ -66,13 +87,12 @@ pub struct Batch {
     pub records: u64,
     /// The partition's assignment epoch when the batch opened: a revoke makes it stale.
     pub epoch: u64,
-    /// (sim_date, hour) → rows.
-    pub groups: BTreeMap<(String, u8), Rows>,
+    pub rows: R,
     pub poison: Vec<Poison>,
     opened: Instant,
 }
 
-impl Batch {
+impl<R: Rows> Batch<R> {
     fn open(r: &Record, limits: Limits, epoch: u64, now: Instant) -> Self {
         Self {
             topic: r.topic.clone(),
@@ -84,7 +104,7 @@ impl Batch {
             limits,
             records: 0,
             epoch,
-            groups: BTreeMap::new(),
+            rows: R::default(),
             poison: Vec::new(),
             opened: now,
         }
@@ -103,25 +123,14 @@ impl Batch {
             offset: r.offset,
             timestamp_ms: r.timestamp_ms,
         };
-        let pushed: Result<()> = match r.body {
-            Body::Trade(t) => place(&t.meta).and_then(|k| {
-                self.groups
-                    .entry(k)
-                    .or_insert_with(|| Rows::new(Entity::Trade))
-                    .push_trade(&t, origin)
-            }),
-            Body::Quote(q) => place(&q.meta).and_then(|k| {
-                self.groups
-                    .entry(k)
-                    .or_insert_with(|| Rows::new(Entity::Quote))
-                    .push_quote(&q, origin)
-            }),
+        let added = match r.body {
+            Body::Event(e) => self.rows.add(e, origin),
             Body::Poison(p) => {
                 self.poison.push(p);
                 Ok(())
             }
         };
-        if let Err(e) = pushed {
+        if let Err(e) = added {
             // Valid JSON with an unusable time: it goes to the DLQ like any poison record.
             self.poison.push(Poison {
                 offset: r.offset,
@@ -134,20 +143,29 @@ impl Batch {
         self.records += 1;
         self.last_seen = r.offset;
     }
+}
 
-    pub fn rows(&self) -> usize {
-        self.groups.values().map(Rows::len).sum()
+pub struct Batcher<R> {
+    open: BTreeMap<(String, i32), Batch<R>>,
+}
+
+impl<R> Default for Batcher<R> {
+    fn default() -> Self {
+        Self {
+            open: BTreeMap::new(),
+        }
     }
 }
 
-#[derive(Default)]
-pub struct Batcher {
-    open: BTreeMap<(String, i32), Batch>,
-}
-
-impl Batcher {
+impl<R: Rows> Batcher<R> {
     /// Add a record; returns the batch it closed, if any.
-    pub fn push(&mut self, r: Record, limits: Limits, epoch: u64, now: Instant) -> Option<Batch> {
+    pub fn push(
+        &mut self,
+        r: Record,
+        limits: Limits,
+        epoch: u64,
+        now: Instant,
+    ) -> Option<Batch<R>> {
         let key = (r.topic.clone(), r.partition);
         let mut closed = None;
         if let Some(b) = self.open.get(&key) {
@@ -183,7 +201,7 @@ impl Batcher {
     }
 
     /// The negative control: close batches older than their rotation, at their last record.
-    pub fn close_aged(&mut self, now: Instant) -> Vec<Batch> {
+    pub fn close_aged(&mut self, now: Instant) -> Vec<Batch<R>> {
         let aged: Vec<(String, i32)> = self
             .open
             .iter()
@@ -213,7 +231,7 @@ impl Batcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rows::tests::trade;
+    use crate::events::{Meta, Side};
 
     const T: &str = "ex11.markets.trades.v1";
     const LIMITS: Limits = Limits {
@@ -222,23 +240,62 @@ mod tests {
         wall_clock: false,
     };
 
+    /// The offsets of the valid records; a trade of size 0 has no row.
+    #[derive(Default)]
+    struct Offsets(Vec<i64>);
+
+    impl Rows for Offsets {
+        fn add(&mut self, event: Event, at: Origin) -> Result<()> {
+            match event {
+                Event::Trade(t) if t.size == 0 => anyhow::bail!("no size"),
+                _ => self.0.push(at.offset),
+            }
+            Ok(())
+        }
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+    }
+
+    fn trade(seq: u64, size: u64) -> Body {
+        let t = "2026-01-05T15:00:00.000000Z".to_owned();
+        Body::Event(Event::Trade(Trade {
+            meta: Meta {
+                producer_id: "market-sim-0".into(),
+                seq,
+                sim_date: "2026-01-05".into(),
+                event_time: t.clone(),
+                ingest_time: t,
+                event_id: Meta::event_id(
+                    "market-sim-0",
+                    "trade",
+                    "BBG00SIM0001",
+                    "2026-01-05",
+                    seq,
+                ),
+            },
+            security_id: "BBG00SIM0001".into(),
+            ticker: "AAA".into(),
+            price: 10.0,
+            size,
+            side: Side::Buy,
+            venue: "XNYS".into(),
+        }))
+    }
+
     fn rec(offset: i64, ts: i64) -> Record {
         Record {
             topic: T.into(),
             partition: 0,
             offset,
             timestamp_ms: ts,
-            body: Body::Trade(trade(
-                offset as u64 + 1,
-                10.0,
-                "2026-01-05T15:00:00.000000Z",
-            )),
+            body: trade(offset as u64 + 1, 100),
         }
     }
 
     /// (first, last) of the batches `records` close, fed from `from` on.
     fn cut(records: &[(i64, i64)], from: usize) -> Vec<(i64, i64)> {
-        let mut b = Batcher::default();
+        let mut b = Batcher::<Offsets>::default();
         let now = Instant::now();
         records[from..]
             .iter()
@@ -270,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_rewind_or_a_new_epoch_restarts_the_open_batch() {
-        let mut b = Batcher::default();
+        let mut b = Batcher::<Offsets>::default();
         let now = Instant::now();
         assert!(b.push(rec(0, 1), LIMITS, 0, now).is_none());
         assert!(b.push(rec(1, 1), LIMITS, 0, now).is_none());
@@ -282,13 +339,13 @@ mod tests {
     }
 
     #[test]
-    fn rows_group_by_simulated_hour_and_poison_is_kept_aside() {
-        let mut b = Batcher::default();
+    fn poison_and_unusable_records_are_covered_but_have_no_row() {
+        let mut b = Batcher::<Offsets>::default();
         let now = Instant::now();
-        let mut r = rec(0, 1);
-        r.body = Body::Trade(trade(1, 10.0, "2026-01-05T14:59:59.000000Z"));
-        b.push(r, LIMITS, 0, now);
-        b.push(rec(1, 2), LIMITS, 0, now);
+        b.push(rec(0, 1), LIMITS, 0, now);
+        let mut unusable = rec(1, 2);
+        unusable.body = trade(2, 0);
+        b.push(unusable, LIMITS, 0, now);
         let mut p = rec(2, 3);
         p.body = Body::Poison(Poison {
             offset: 2,
@@ -300,17 +357,18 @@ mod tests {
         b.push(p, LIMITS, 0, now);
         let closed = b.push(rec(4, 3), LIMITS, 0, now).unwrap();
         assert_eq!((closed.first, closed.last, closed.records), (0, 3, 3));
-        assert_eq!(
-            closed.groups.keys().cloned().collect::<Vec<_>>(),
-            [("2026-01-05".to_owned(), 14), ("2026-01-05".to_owned(), 15)]
-        );
-        assert_eq!(closed.rows(), 2);
-        assert_eq!(closed.poison.len(), 1);
+        assert_eq!(closed.rows.0, [0]);
+        let poison: Vec<_> = closed
+            .poison
+            .iter()
+            .map(|p| (p.offset, p.error.as_str()))
+            .collect();
+        assert_eq!(poison, [(1, "no size"), (2, "truncated")]);
     }
 
     #[test]
     fn wall_clock_rotation_cuts_at_the_last_record() {
-        let mut b = Batcher::default();
+        let mut b = Batcher::<Offsets>::default();
         let t0 = Instant::now();
         let limits = Limits {
             wall_clock: true,

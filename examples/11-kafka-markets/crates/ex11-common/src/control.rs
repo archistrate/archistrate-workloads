@@ -271,11 +271,81 @@ impl LakeSinkKnobs {
             assignor: s.assignor.unwrap_or(self.assignor),
         })
     }
+}
 
-    /// Settings that need a new consumer (and so a rebalance) when they change.
-    pub fn consumer_changes(&self, other: &Self) -> bool {
-        (self.quotes, self.group_protocol, self.assignor)
-            != (other.quotes, other.group_protocol, other.assignor)
+/// ch-sink's spec (DESIGN §5.1, §7.6). A missing field means the Git default ([`ChSinkKnobs::default`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChSinkSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_records: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_delay_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_queue: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_protocol: Option<GroupProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignor: Option<Assignor>,
+}
+
+/// ch-sink's effective settings. The batches close by the same rules as
+/// lake-sink's ([`LakeSinkKnobs`]), only sooner: a table should follow the stream
+/// within seconds, and ClickHouse merges small parts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChSinkKnobs {
+    pub running: bool,
+    pub max_records: u32,
+    pub rotate_s: u32,
+    /// A sleep before each INSERT: a slow database.
+    pub insert_delay_ms: u32,
+    /// Closed batches waiting for their INSERT; when full, the sink pauses its partitions.
+    pub insert_queue: u32,
+    pub group_protocol: GroupProtocol,
+    pub assignor: Assignor,
+}
+
+impl Default for ChSinkKnobs {
+    fn default() -> Self {
+        Self {
+            running: true,
+            max_records: 10_000,
+            rotate_s: 5,
+            insert_delay_ms: 0,
+            // Every partition closes a batch at the same boundary: room for two rounds of six.
+            insert_queue: 12,
+            group_protocol: GroupProtocol::Classic,
+            assignor: Assignor::CooperativeSticky,
+        }
+    }
+}
+
+impl ChSinkKnobs {
+    /// The spec applied to these settings; the ranges are `control.v1.json`'s.
+    pub fn apply(&self, s: &ChSinkSpec) -> Result<Self, String> {
+        let or = |v: Option<u32>, current: u32| v.unwrap_or(current);
+        Ok(Self {
+            running: s.running.unwrap_or(self.running),
+            max_records: in_range(
+                "max_records",
+                or(s.max_records, self.max_records),
+                100,
+                100_000,
+            )?,
+            rotate_s: in_range("rotate_s", or(s.rotate_s, self.rotate_s), 1, 3600)?,
+            insert_delay_ms: in_range(
+                "insert_delay_ms",
+                or(s.insert_delay_ms, self.insert_delay_ms),
+                0,
+                60_000,
+            )?,
+            insert_queue: in_range("insert_queue", or(s.insert_queue, self.insert_queue), 1, 16)?,
+            group_protocol: s.group_protocol.unwrap_or(self.group_protocol),
+            assignor: s.assignor.unwrap_or(self.assignor),
+        })
     }
 }
 

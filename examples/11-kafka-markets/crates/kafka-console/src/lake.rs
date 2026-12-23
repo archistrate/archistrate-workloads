@@ -360,9 +360,12 @@ fn preview(bytes: bytes::Bytes) -> Result<Value, parquet::errors::ParquetError> 
 
 /// `GET /api/auditor/report`: market-auditor's view (gaps, duplicates, latency).
 pub async fn auditor_report(_: Viewer, State(s): State<Shared>) -> Result<Json<Value>, ApiError> {
-    let url = format!("{}/report", s.lake.auditor_url.trim_end_matches('/'));
-    let resp = s
-        .lake
+    Ok(Json(fetch_report(&s.lake).await?))
+}
+
+pub(crate) async fn fetch_report(l: &Lake) -> Result<Value, ApiError> {
+    let url = format!("{}/report", l.auditor_url.trim_end_matches('/'));
+    let resp = l
         .http
         .get(&url)
         .send()
@@ -374,7 +377,7 @@ pub async fn auditor_report(_: Viewer, State(s): State<Shared>) -> Result<Json<V
             resp.status()
         )));
     }
-    Ok(Json(resp.json().await.map_err(|e| {
-        ApiError::Upstream(anyhow::anyhow!("market-auditor's report: {e}"))
-    })?))
+    resp.json()
+        .await
+        .map_err(|e| ApiError::Upstream(anyhow::anyhow!("market-auditor's report: {e}")))
 }

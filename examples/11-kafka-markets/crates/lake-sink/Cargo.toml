@@ -17,7 +17,7 @@ axum.workspace = true
 bytes.workspace = true
 chrono.workspace = true
 clap.workspace = true
-ex11-common = { workspace = true, features = ["s3"] }
+ex11-common = { workspace = true, features = ["s3", "sink"] }
 parquet = { workspace = true, features = ["arrow"] }
 rdkafka.workspace = true
 serde.workspace = true

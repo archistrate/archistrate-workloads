@@ -102,7 +102,12 @@ ex_prereq_delete() {
 }
 
 # ex_app_apply: create or update Application ex-<NN-name>, then request a hard refresh.
+# EX_APP_COMPONENTS: optional parts to deploy, each a kustomize Component below manifests/.
+EX_APP_COMPONENTS=()
 ex_app_apply() {
+  local components=""
+  (( ${#EX_APP_COMPONENTS[@]} == 0 )) \
+    || components="$(printf '%s\n' "${EX_APP_COMPONENTS[@]}" | jq -R . | jq -sc '{components: .}')"
   ex_resolve_revision
   ex_log "Applying Argo CD Application $EX_APP (project $EX_ARGOCD_PROJECT, revision $EX_REVISION)"
   kubectl apply -f - >/dev/null <<EOF
@@ -120,7 +125,8 @@ spec:
   source:
     repoURL: $EX_REPO_URL
     targetRevision: $EX_REVISION
-    path: examples/$EX_NAME/manifests
+    path: examples/$EX_NAME/manifests${components:+
+    kustomize: $components}
   destination:
     server: $EX_DESTINATION_SERVER
     namespace: $EX_NAMESPACE

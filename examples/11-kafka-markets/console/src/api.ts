@@ -6,6 +6,8 @@ export interface User {
   roles: string[];
   viewer: boolean;
   admin: boolean;
+  // The example runs with the platform's ClickHouse tier (K.7a).
+  clickhouse: boolean;
 }
 
 export interface BrokerView {
@@ -527,6 +529,59 @@ export interface ReconcileView {
   dates: string[];
   checkpoints: string[];
   default_checkpoint: string;
+}
+
+// ClickHouse (K.7a, DESIGN §7.6): one table per ingestion path.
+export interface ClickHouseView {
+  database: string;
+  paths: { table: string; title: string; group: string }[];
+  replicas: {
+    name: string;
+    error: string | null;
+    tables: { table: string; rows: number; newest_age_ms: number | null }[];
+  }[];
+  latency: { table: string; records: number; p50_ms: number | null; p99_ms: number | null }[];
+  bars: ClickHouseBar[];
+  errors: { records: number; last_error: string; last_at: string } | null;
+}
+
+export interface ClickHouseBar {
+  security_id: string;
+  ticker: string;
+  sim_date: string;
+  window_start: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  vwap: number;
+  trade_count: number;
+}
+
+export interface ClickHouseReconcile {
+  topic: string;
+  paths: {
+    table: string;
+    title: string;
+    group: string;
+    state: "waiting" | "equal" | "different" | "expired";
+    as_of?: string;
+    age_s?: number;
+    auditor_clean?: boolean;
+    duplicates?: number;
+    missing?: number;
+    partitions: {
+      partition: number;
+      first: number;
+      last: number;
+      poison: number;
+      expected: number;
+      rows: number;
+      duplicates: number;
+      missing: number;
+    }[];
+  }[];
 }
 
 // The example's Iceberg tables in Polaris (GET /api/lake/iceberg, K.5a).

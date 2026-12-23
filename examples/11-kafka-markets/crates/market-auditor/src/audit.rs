@@ -109,6 +109,17 @@ pub struct TopicReport {
     pub latency: Latency,
 }
 
+/// What the view read of one partition: an exact count to compare a copy of the
+/// topic with (the ClickHouse tables, DESIGN §7.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Span {
+    pub first: i64,
+    pub last: i64,
+    /// Records in `first ..= last`, poison included.
+    pub records: u64,
+    pub poison: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Anomaly {
     pub kind: String,
@@ -139,6 +150,8 @@ pub struct Audit {
     pub start: ViewStart,
     keys: HashMap<(String, String, String, String), KeyState>,
     pub topics: BTreeMap<String, TopicReport>,
+    /// `<topic>/<partition>` → what was read of it.
+    pub offsets: BTreeMap<String, Span>,
     pub recent: VecDeque<Anomaly>,
     newest_date: Option<String>,
 }
@@ -166,7 +179,21 @@ impl Audit {
         self.topic(topic).latency.observe(seconds.max(0.0));
     }
 
+    fn read(&mut self, topic: &str, partition: i32, offset: i64) -> &mut Span {
+        let s = self
+            .offsets
+            .entry(tp(topic, partition))
+            .or_insert_with(|| Span {
+                first: offset,
+                ..Span::default()
+            });
+        s.last = offset;
+        s.records += 1;
+        s
+    }
+
     pub fn poison(&mut self, topic: &str, partition: i32, offset: i64, detail: String) {
+        self.read(topic, partition, offset).poison += 1;
         self.topic(topic).poison += 1;
         self.topic(topic).records += 1;
         self.anomaly(Anomaly {
@@ -195,6 +222,7 @@ impl Audit {
     }
 
     pub fn seq(&mut self, topic: &str, partition: i32, offset: i64, s: &Sequenced) -> Outcome {
+        self.read(topic, partition, offset);
         if self
             .newest_date
             .as_deref()
@@ -286,6 +314,7 @@ impl Audit {
     }
 
     pub fn bar(&mut self, topic: &str, partition: i32, offset: i64, b: &BarCheck) -> bool {
+        self.read(topic, partition, offset);
         let ok = b.low <= b.open.min(b.close)
             && b.open.max(b.close) <= b.high
             && b.volume > 0
@@ -383,6 +412,25 @@ mod tests {
         );
         assert!(!a.clean());
         assert_eq!(a.recent.len(), 3);
+    }
+
+    #[test]
+    fn a_span_counts_what_was_read_between_its_offsets() {
+        let mut a = whole_day();
+        a.seq(T, 1, 40, &s("A", "2026-01-05", 1));
+        a.poison(T, 1, 41, "not JSON".into());
+        // 42 is a transaction marker: an offset without a record.
+        a.seq(T, 1, 43, &s("A", "2026-01-05", 2));
+        assert_eq!(
+            a.offsets[&tp(T, 1)],
+            Span {
+                first: 40,
+                last: 43,
+                records: 3,
+                poison: 1
+            }
+        );
+        assert!(!a.offsets.contains_key(&tp(T, 0)));
     }
 
     #[test]

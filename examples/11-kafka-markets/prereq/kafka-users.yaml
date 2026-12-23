@@ -6,7 +6,7 @@
 # assign-only readers (control, state, verification) still need `Describe` on
 # their reader group `ex11.<component>.reader`: librdkafka's assign() runs a
 # group handle that looks up the group coordinator. They never join or commit.
-# K.1 identities, lake-sink (K.4a), lab-consumer (K.4b), Spark (K.5a).
+# K.1 identities, lake-sink (K.4a), lab-consumer (K.4b), Spark (K.5a), ch-sink (K.7a).
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:
@@ -68,6 +68,10 @@ spec:
         operations: [Write]
       - resource: {type: group, name: ex11., patternType: prefix}
         operations: [Read, Describe, Delete]
+      # ClickHouse's Kafka engine (K.7a): the platform's grant names its group. The console shows its lag,
+      # teardown.sh deletes it.
+      - resource: {type: group, name: clickhouse.ex11_markets, patternType: literal}
+        operations: [Read, Describe, Delete]
       - resource: {type: cluster}
         operations: [Describe, DescribeConfigs]
 ---
@@ -101,6 +105,33 @@ spec:
       - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
         operations: [Write]
       - resource: {type: group, name: ex11.lake-sink, patternType: prefix}
+        operations: [Read]
+---
+# ch-sink (K.7a, DESIGN §7.6): trades only, consumer group ex11.ch-sink (static
+# membership) and its control reader ex11.ch-sink.reader. No DLQ: lake-sink
+# already writes the topic's poison records there. The user exists without the
+# ClickHouse tier too; then nothing uses it.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-11-kafka-markets-ch-sink
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 11-kafka-markets
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex11.markets.trades.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: topic, name: ex11.lab.control.v1, patternType: literal}
+        operations: [Read]
+      - resource: {type: topic, name: ex11.lab.state.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: topic, name: ex11.lab.events.v1, patternType: literal}
+        operations: [Write]
+      - resource: {type: group, name: ex11.ch-sink, patternType: prefix}
         operations: [Read]
 ---
 # The auditor (K.4a): a read_committed reader (assign, reader group

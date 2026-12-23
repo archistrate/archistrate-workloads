@@ -12,6 +12,8 @@
 #   Examples: examples/<NN-name>/{prereq,manifests}/ (kustomization.yaml if
 #             present). Examples are kind-only, so the same files are rendered
 #             for every env; manifests/envs/<env>/ wins if an example has it.
+#             A kustomize Component below manifests/ (an optional part that
+#             deploy.sh adds to the Application) is rendered once more, with it.
 #
 # Usage: scripts/render.sh [env...]          (default: kind dev prod)
 # Output: .render/<env>/<path>.yaml (gitignored)
@@ -39,6 +41,16 @@ render_dir() { # <dir> -> stdout
     while IFS= read -r f; do printf -- '---\n'; cat "$f"; done \
       < <(find "$dir" -type f \( -name '*.yaml' -o -name '*.yml' \) | sort)
   fi
+}
+
+# render_with_component <example dir> <component dir name> -> stdout: what Argo CD
+# renders with source.kustomize.components, on a copy.
+render_with_component() {
+  local copy; copy="$(mktemp -d)"
+  tar -C "$1" --exclude=./crates --exclude=./console --exclude=./experiments -cf - . | tar -C "$copy" -xf -
+  printf 'components:\n  - %s\n' "$2" >>"$copy/manifests/kustomization.yaml"
+  kubectl kustomize "$copy/manifests"
+  rm -rf "$copy"
 }
 
 rendered=0 errors=0
@@ -74,6 +86,12 @@ for env in "${ENVS[@]}"; do
       [[ "$part" == manifests && -d "$dir/envs/$env" ]] && dir="$dir/envs/$env"
       [[ -d "$dir" ]] || continue
       render_dir "$dir" >"$OUT/$env/examples_${name}_$part.yaml"
+      rendered=$((rendered + 1))
+    done
+    for component in "$example"manifests/*/kustomization.yaml; do
+      grep -qs '^kind: Component$' "$component" || continue
+      part="$(basename "$(dirname "$component")")"
+      render_with_component "$example" "$part" >"$OUT/$env/examples_${name}_manifests_$part.yaml"
       rendered=$((rendered + 1))
     done
   done
