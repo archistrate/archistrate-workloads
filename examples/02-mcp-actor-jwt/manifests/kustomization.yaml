@@ -13,3 +13,6 @@ resources:
   - gateway.yaml
   - runtime.yaml
   - agent.yaml
+images:
+  - name: ghcr.io/archistrate/workloads/examples/02-mcp-actor-jwt/notes-mcp
+    digest: sha256:26a04baaa55dd7e3b121c25cf5ba15af963dda0949c43ae64c754a2bcb408e3f
