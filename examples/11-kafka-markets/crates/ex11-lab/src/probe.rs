@@ -26,7 +26,9 @@ struct Write {
     took_ms: u64,
 }
 
-/// The writes from the first failed one to the next that succeeded.
+/// From the first failed write until one was acknowledged again. Not until the next one
+/// that would succeed was *sent*: behind an unanswered request a write can wait for
+/// longer than its timeout and still make it, and nothing was acknowledged meanwhile.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 struct Outage {
     from_s: f64,
@@ -49,8 +51,9 @@ fn outages(writes: &[Write]) -> Vec<Outage> {
         if w.outcome == "ok" {
             if open {
                 let o = out.last_mut().expect("an open outage");
-                o.to_s = Some(secs(w.at_ms));
-                o.seconds = Some(((secs(w.at_ms) - o.from_s) * 1000.0).round() / 1000.0);
+                let acknowledged = secs(w.at_ms + w.took_ms);
+                o.to_s = Some(acknowledged);
+                o.seconds = Some(((acknowledged - o.from_s) * 1000.0).round() / 1000.0);
                 open = false;
             }
             continue;
@@ -217,19 +220,23 @@ mod tests {
     }
 
     #[test]
-    fn an_outage_runs_from_the_first_failure_to_the_next_success() {
+    fn an_outage_runs_from_the_first_failure_to_the_next_acknowledgement() {
         let writes = [
             w(0, "ok"),
             w(200, "BrokerTransportFailure"),
             w(400, "MessageTimedOut"),
             w(600, "MessageTimedOut"),
-            w(9_400, "ok"),
+            // Sent while nothing was acknowledged, and answered once the ISR had shrunk.
+            Write {
+                took_ms: 4_900,
+                ..w(3_000, "ok")
+            },
             w(9_600, "NotEnoughReplicas"),
         ];
         let o = outages(&writes);
         assert_eq!(o.len(), 2);
-        assert_eq!((o[0].from_s, o[0].to_s), (0.2, Some(9.4)));
-        assert_eq!((o[0].seconds, o[0].failed), (Some(9.2), 3));
+        assert_eq!((o[0].from_s, o[0].to_s), (0.2, Some(7.9)));
+        assert_eq!((o[0].seconds, o[0].failed), (Some(7.7), 3));
         assert_eq!(o[0].errors["MessageTimedOut"], 2);
         assert_eq!((o[1].to_s, o[1].seconds), (None, None));
         assert!(outages(&writes[..1]).is_empty());

@@ -49,13 +49,15 @@ for arm in "${ARMS[@]}"; do
 done
 sleep 12
 process="$(xp_broker_process "$victim")"
+# One marker, before the fault: a marker is a Kafka record too, and its topic may be led by the broker that is cut off.
 if (( CUT_S > 0 )); then
-  xp_mark "D1 broker $victim loses its followers"
+  xp_mark "D1 broker $victim loses its followers for $CUT_S s, then crashes"
   xp_broker_cut "$victim" "${peers[@]}" || ex_die "cutting broker $victim off failed."
   xp_step "Broker $victim no longer reaches brokers ${peers[*]}; the producers still reach it"
   sleep "$CUT_S"
+else
+  xp_mark "D1 broker $victim crashes"
 fi
-xp_mark "D1 broker $victim crashes"
 xp_broker_crash "$victim" || ex_die "crashing broker $victim failed."
 xp_step "SIGKILL to broker $victim"
 xp_broker_uncut "$victim" || true # the routes live in the pod, which survives the crash of its container
