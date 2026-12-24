@@ -71,9 +71,3 @@ agent_objects() { ex_ate_agent_objects "$EX_NAMESPACE" "$AGENT" "$@"; }
 # The probe actors of 02-mcp-actor-jwt, running this example's probe/actor.sh.
 # shellcheck source=../02-mcp-actor-jwt/probe.sh
 source "$EX_DIR/../02-mcp-actor-jwt/probe.sh"
-
-# probes_delete: everything an interrupted verify.sh can leave. probe_cleanup
-# covers the actors, not the ordinary pod.
-probes_delete() {
-  kubectl -n "$EX_NAMESPACE" delete pod "$PROBE_POD" --ignore-not-found --wait=true >/dev/null && probe_cleanup
-}

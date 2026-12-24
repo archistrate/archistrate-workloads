@@ -17,7 +17,7 @@ ex_ate_login
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # An interrupted run must not leave probe objects behind.
-trap 'probes_delete; exit 130' INT TERM
+trap 'probe_cleanup; exit 130' INT TERM
 
 # shellcheck source=checks.sh
 source "$EX_DIR/checks.sh"

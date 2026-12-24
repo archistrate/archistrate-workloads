@@ -22,7 +22,7 @@ ex_ate_login
 # deletes the templates, so an orphaned tag still counts as a leftover.
 mapfile -t TEMPLATE_UIDS < <(ex_ate_template_uids "$EX_NAMESPACE" "$AGENT")
 
-probes_delete || ex_die "could not delete the probes of an interrupted verify.sh."
+probe_cleanup || ex_die "could not delete the probes of an interrupted verify.sh."
 
 ex_log "Deleting $EX_USER's kagent sessions"
 if [[ -n "$(ex_kc_user_id "$EX_USER")" ]]; then
