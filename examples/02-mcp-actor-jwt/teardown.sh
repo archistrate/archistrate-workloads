@@ -6,7 +6,7 @@
 # and only its creator can delete it. So: the user's sessions first, then the
 # Application (Agent, runtime, server, route and policies), then the user. kagent's
 # runtime-revision GC (1-minute sweep) then deletes the template and tag. Probe
-# objects of an interrupted verify.sh go first: they run on this WorkerPool.
+# objects of an interrupted verify.sh go first: the actors run on this WorkerPool.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -18,7 +18,7 @@ ex_ate_login
 # deletes the templates, so an orphaned tag still counts as a leftover.
 mapfile -t TEMPLATE_UIDS < <(ex_ate_template_uids "$EX_NAMESPACE" "$AGENT")
 
-probe_cleanup || ex_die "could not delete the probe actors of an interrupted verify.sh."
+probe_cleanup || ex_die "could not delete the probe objects of an interrupted verify.sh."
 
 ex_log "Deleting $EX_USER's kagent sessions"
 if [[ -n "$(ex_kc_user_id "$EX_USER")" ]]; then
