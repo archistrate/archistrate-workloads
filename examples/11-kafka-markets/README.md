@@ -343,7 +343,6 @@ Prerequisites: the platform with platform ADR 0010's grants for this namespace (
 `kubectl`, `jq`, `yq`, `git`, and the platform clone next to this one.
 
 ```bash
-export ARGOCD_WORKLOADS_REPO_TOKEN=...      # while this repo is private
 EX11_UNIVERSE=100 EX11_SPEED=10 examples/11-kafka-markets/deploy.sh   # overrides are optional
 examples/11-kafka-markets/verify.sh
 examples/11-kafka-markets/teardown.sh

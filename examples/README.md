@@ -27,7 +27,6 @@ Prerequisites: a kind cluster built from archistrate-platform (`kind/scripts/qui
 archistrate-platform clone next to this one (some helpers call its scripts).
 
 ```bash
-export ARGOCD_WORKLOADS_REPO_TOKEN=...   # while this repo is private: fine-grained, read-only Contents on archistrate-workloads
 examples/00-smoke/deploy.sh             # idempotent; waits until Synced/Healthy
 examples/00-smoke/verify.sh             # positive + negative checks
 examples/00-smoke/teardown.sh           # idempotent; ends with the leftover check
