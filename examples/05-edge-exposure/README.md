@@ -103,7 +103,7 @@ callers together; the MCP server has none), and alerts on refused requests.
   ok   she reads what only the server knows
     alice <edge>/mcp: 200 {"result":{"content":[{"type":"text","text":"You are ex-05-edge-exposure-alice (subject 5…
   ok   she can't pose as someone else: the gateway overwrites the user headers
-    alice <edge>/agents/<this one>: 200 {"result": {"task": {"id": "t", "status": {"state": "TASK_STATE_COMPLETED"}…
+    alice <edge>/agents/<this one>: 200 {"jsonrpc":"2.0","id":1,"result":{"task":{"id":"01a2a620-c586-7df9-aa21-e8d7e5a509f4","artifacts":…
   ok   she gets an answer from the Agent
   ok   the conversation belongs to her, not to a shared account
 ==> Refused at the edge, on both endpoints
@@ -148,7 +148,7 @@ callers together; the MCP server has none), and alerts on refused requests.
 ==> All checks passed.
 ```
 
-(From a run with a stand-in for kagent's controller; the platform scripts' sign-in lines are left out.)
+(The platform scripts' sign-in lines are left out.)
 
 ## kind ↔ EKS
 
