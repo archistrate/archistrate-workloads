@@ -1,0 +1,18 @@
+# Synced by Argo CD Application ex-05-edge-exposure (project `examples`) into the
+# platform-owned agent namespace ex-05-edge-exposure. The image is pinned by digest
+# (scripts/images/pin.sh examples/05-edge-exposure; docs/adr/0002-workload-images.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-05-edge-exposure
+labels:
+  - pairs:
+      examples.platform.archistrate.dev/name: 05-edge-exposure
+    includeTemplates: true
+resources:
+  - edge-mcp.yaml
+  - edge.yaml
+  - runtime.yaml
+  - agent.yaml
+images:
+  - name: ghcr.io/archistrate/workloads/examples/05-edge-exposure/edge-mcp
+    digest: sha256:26b10fc113d82042388d3af5667e0fda0dbe96e645ed84bd57651e69a3a22e18

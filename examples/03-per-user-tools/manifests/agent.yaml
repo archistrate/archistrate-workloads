@@ -1,0 +1,63 @@
+# ---------------------------------------------------------------------------
+# team-notes-agent and the MCP server it uses AS THE CALLING USER. The runtime
+# forwards the bearer token of each A2A request unchanged (tokenPassthrough), so
+# one Agent gives every user their own tools. The Agent has no credential for the
+# server, and a request without a user token fails.
+#
+# This is token passthrough, not OAuth on-behalf-of: the token was issued for the
+# kagent UI (aud=kagent), and the sandbox can read it until it expires
+# (../README.md, "Passthrough is not OAuth OBO").
+#
+# The controller has no user token, so its tool discovery is turned off and the
+# kagent UI shows no tool catalog for this server.
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: team-notes
+  labels:
+    kagent.dev/discovery: disabled
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  description: "The example's team notebook as the calling user (token passthrough)."
+  url: http://agentgateway.agentgateway.svc.cluster.local:8080/mcp/ex-03-notes
+  protocol: STREAMABLE_HTTP
+  timeout: 30s
+  tokenPassthrough: true
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: team-notes-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  harnessRef:
+    name: team-notes-agent
+  template:
+    inline:
+      description: >-
+        archistrate-workloads example 03-per-user-tools: works with a small team
+        notebook with the permissions of the user who is asking.
+      modelConfig:
+        name: shared-openai
+        namespace: kagent
+      systemPrompt: |
+        You are team-notes-agent, an example agent of the Archistrate platform.
+        You work with a small team notebook, always as the user you are talking to:
+        whoami tells who that is, list_notes reads the notebook, add_note writes to it.
+        Always call list_notes before you answer a question about the notes, and quote
+        them exactly. Which tools you have depends on the user's permissions. If a tool
+        is missing or refused, say in one sentence that this user has no access to it.
+        Never guess what the notebook says.
+      tools:
+        # Everything any user may do. What this user may do is decided at the gateway.
+        - mcp:
+            server:
+              kind: RemoteMCPServer
+              name: team-notes
+            tools:
+              - whoami
+              - list_notes
+              - add_note

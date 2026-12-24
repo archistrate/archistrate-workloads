@@ -1,0 +1,187 @@
+# ---------------------------------------------------------------------------
+# The edge: https://ex-05-edge.kind.archistrate.dev on the platform's kgateway
+# (Gateway archistrate-gateway, listener `https` only). Two endpoints, exact paths:
+#
+#   /mcp                                       -> edge-mcp (platform AUTH.md §3.7)
+#   POST /agents/ex-05-edge-exposure/edge-agent -> agentgateway -> kagent's controller
+#                                                 (AUTH.md §3.10)
+#
+# kgateway checks both the same way, before anything reaches a backend:
+#   GatewayExtension   the token: signature, issuer, expiry and AUDIENCE
+#                      ex-05-edge-exposure, which only the client
+#                      ex-05-edge-exposure-cli puts into its tokens
+#   TrafficPolicy      the user: realm role ex-05-edge-exposure-user (`groups` claim)
+#
+# There are two GatewayExtensions because the token's fate differs: edge-mcp gets the
+# verified user in two headers and never the token; agentgateway gets the token,
+# verifies it again and hands it to the controller.
+#
+# The policies are in an earlier sync wave than the routes: a route without its
+# policy would be open. Argo CD deletes in reverse, so the routes go first.
+#
+# No route on the `http` listener, not even a redirect: a client that starts with
+# http:// has already sent its token in plaintext. The Cloudflare tunnel enters
+# there too, so it can't reach this example.
+# ---------------------------------------------------------------------------
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: GatewayExtension
+metadata:
+  name: edge-mcp-jwt
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  jwt:
+    validationMode: Strict
+    providers:
+      - name: keycloak
+        issuer: https://iam.kind.archistrate.dev/realms/platform
+        audiences: [ex-05-edge-exposure]
+        # Envoy also accepts ?access_token= by default, and URLs end up in logs.
+        tokenSource:
+          header: {header: Authorization, prefix: "Bearer "}
+        forwardToken: false
+        # Envoy removes these headers from every request before it sets them.
+        claimsToHeaders:
+          - {name: sub, header: x-caller-sub}
+          - {name: preferred_username, header: x-caller-name}
+        jwks:
+          # In-cluster, under the platform's ReferenceGrant in `keycloak`.
+          remote:
+            url: http://keycloak-service.keycloak.svc.cluster.local:8080/realms/platform/protocol/openid-connect/certs
+            cacheDuration: 5m
+            backendRef:
+              group: ""
+              kind: Service
+              name: keycloak-service
+              namespace: keycloak
+              port: 8080
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: GatewayExtension
+metadata:
+  name: edge-agent-jwt
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  jwt:
+    validationMode: Strict
+    providers:
+      - name: keycloak
+        issuer: https://iam.kind.archistrate.dev/realms/platform
+        audiences: [ex-05-edge-exposure]
+        tokenSource:
+          header: {header: Authorization, prefix: "Bearer "}
+        forwardToken: true
+        jwks:
+          remote:
+            url: http://keycloak-service.keycloak.svc.cluster.local:8080/realms/platform/protocol/openid-connect/certs
+            cacheDuration: 5m
+            backendRef:
+              group: ""
+              kind: Service
+              name: keycloak-service
+              namespace: keycloak
+              port: 8080
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: TrafficPolicy
+metadata:
+  name: edge-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: edge-mcp
+  jwtAuth:
+    extensionRef:
+      name: edge-mcp-jwt
+  rbac:
+    action: Allow
+    policy:
+      matchExpressions:
+        - "'ex-05-edge-exposure-user' in metadata.filter_metadata['envoy.filters.http.jwt_authn']['payload']['groups']"
+---
+apiVersion: gateway.kgateway.dev/v1alpha1
+kind: TrafficPolicy
+metadata:
+  name: edge-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: edge-agent
+  jwtAuth:
+    extensionRef:
+      name: edge-agent-jwt
+  rbac:
+    action: Allow
+    policy:
+      matchExpressions:
+        - "'ex-05-edge-exposure-user' in metadata.filter_metadata['envoy.filters.http.jwt_authn']['payload']['groups']"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: edge-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: archistrate-gateway
+      namespace: kgateway-system
+      sectionName: https
+  hostnames:
+    - ex-05-edge.kind.archistrate.dev
+  rules:
+    - matches:
+        - path:
+            type: Exact
+            value: /mcp
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: edge-mcp
+          port: 8080
+          weight: 1
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: edge-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: archistrate-gateway
+      namespace: kgateway-system
+      sectionName: https
+  hostnames:
+    - ex-05-edge.kind.archistrate.dev
+  rules:
+    # Only kagent's A2A endpoint of this one Agent. Not its agent card: that
+    # advertises the controller's own address.
+    - matches:
+        - path:
+            type: Exact
+            value: /agents/ex-05-edge-exposure/edge-agent
+          method: POST
+      # An agent's turn is one request, and a model can take minutes.
+      timeouts:
+        request: 300s
+      backendRefs:
+        # Under the platform's ReferenceGrant in `agentgateway`. The route from
+        # there to the controller is the platform's (kagent/manifests/edge-agents.yaml).
+        - group: ""
+          kind: Service
+          name: agentgateway
+          namespace: agentgateway
+          port: 8080
+          weight: 1

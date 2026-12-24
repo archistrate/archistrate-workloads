@@ -1,0 +1,2 @@
+# Local builds only (CI has no target/): keep build output out of the context.
+**/target

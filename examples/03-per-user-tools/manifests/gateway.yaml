@@ -1,0 +1,109 @@
+# ---------------------------------------------------------------------------
+# team-notes behind the platform's agentgateway East/West Gateway, for people
+# (platform IDENTITIES.md §7.6, Pattern A):
+#
+#   /mcp/ex-03-notes -> team-notes:8080/mcp
+#   authentication: the Gateway-wide policy keycloak-jwt (a valid token of realm
+#                   `platform`). This route adds nothing to it, so there is no
+#                   jwtAuthentication here.
+#   the route:      users with one of this example's realm roles; others get 403
+#   the tools:      one realm role per capability
+#                     ex-03-per-user-tools-reader   whoami, list_notes
+#                     ex-03-per-user-tools-writer   the same and add_note
+#
+# Realm roles arrive in the token's `groups` claim (scope microprofile-jwt).
+# agentgateway keeps the token: the server gets only the verified user.
+# ---------------------------------------------------------------------------
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: team-notes
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  mcp:
+    targets:
+      - name: team-notes
+        static:
+          host: team-notes.ex-03-per-user-tools.svc.cluster.local
+          port: 8080
+          path: /mcp
+          protocol: StreamableHTTP
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: team-notes-tools
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  targetRefs:
+    - group: agentgateway.dev
+      kind: AgentgatewayBackend
+      name: team-notes
+  backend:
+    mcp:
+      authorization:
+        # A tool is allowed if any rule matches; everything else is denied. Never
+        # use Deny: an evaluation error would let the call through.
+        action: Allow
+        policy:
+          matchExpressions:
+            - >-
+              'ex-03-per-user-tools-reader' in jwt.groups &&
+              has(mcp.tool) && mcp.tool.name in ['whoami', 'list_notes']
+            - >-
+              'ex-03-per-user-tools-writer' in jwt.groups &&
+              has(mcp.tool) && mcp.tool.name in ['whoami', 'list_notes', 'add_note']
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: team-notes
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway
+      namespace: agentgateway
+      sectionName: http
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /mcp/ex-03-notes
+      timeouts:
+        request: 60s
+      backendRefs:
+        - group: agentgateway.dev
+          kind: AgentgatewayBackend
+          name: team-notes
+          weight: 1
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: team-notes-access
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: team-notes
+  traffic:
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - "'ex-03-per-user-tools-reader' in jwt.groups || 'ex-03-per-user-tools-writer' in jwt.groups"
+    transformation:
+      request:
+        # `set` overwrites whatever the caller sent under these names.
+        set:
+          - name: x-caller-sub
+            value: jwt.sub
+          - name: x-caller-name
+            value: jwt.preferred_username

@@ -1,0 +1,32 @@
+# ---------------------------------------------------------------------------
+# The one outside site this example's Agent may call, and the credential it calls
+# it with. Substrate enforces both at its egress gateway:
+#
+#   * default deny: a sandbox reaches only the origins granted to it. The Agent also
+#     gets its model and the kagent controller, which kagent grants on its own.
+#   * the grant is this scheme, host and port, with every path. No subdomain, no
+#     plain HTTP, no other name on the same address, no IP address.
+#   * the sandbox sends `Authorization: <anything>`. The gateway replaces the value
+#     with "Bearer " and the Secret's token. A request without the header goes out
+#     without the credential.
+#
+# Every path includes one that would echo the header back, so never grant a
+# credential to a site that has one (README.md, "The site").
+#
+# Secret dummyjson-token isn't in Git: deploy.sh asks the site for a throwaway token.
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: EgressPolicy
+metadata:
+  name: dummyjson
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  destinations:
+    - origin: https://dummyjson.com
+      authentication:
+        header: Authorization
+        prefix: "Bearer "
+        secretKeyRef:
+          name: dummyjson-token
+          key: token

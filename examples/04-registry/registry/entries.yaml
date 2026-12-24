@@ -1,0 +1,43 @@
+# What this example publishes to Agent Registry: the MCP server and the agent of
+# ../../02-mcp-actor-jwt. Published by deploy.sh and removed by teardown.sh
+# (_lib/registry.sh), never by kubectl: these are registry resources, not Kubernetes ones.
+#
+# An entry is a description. Publishing deploys nothing and grants nothing:
+# example 02 owns the server, and its route decides who may call it.
+# The server comes first: the registry refuses an Agent that references an unknown one.
+apiVersion: ar.dev/v1alpha1
+kind: MCPServer
+metadata:
+  name: ex-02-notes-mcp
+  labels:
+    examples.platform.archistrate.dev/name: 04-registry
+  annotations:
+    # `remote` and `source` are mutually exclusive, so the code is linked here.
+    archistrate.dev/source: https://github.com/archistrate/archistrate-workloads/tree/main/examples/02-mcp-actor-jwt
+spec:
+  title: Notes
+  description: >-
+    Reads a small notebook (tool list_notes). Callers need a Substrate actor JWT with
+    audience ex-02-notes from an agent in namespace ex-02-mcp-actor-jwt; every other caller is refused.
+  remote:
+    type: streamable-http
+    url: http://agentgateway.agentgateway.svc.cluster.local:8080/mcp/actors/ex-02-notes
+---
+apiVersion: ar.dev/v1alpha1
+kind: Agent
+metadata:
+  name: ex-02-notes-agent
+  labels:
+    examples.platform.archistrate.dev/name: 04-registry
+spec:
+  title: notes-agent
+  description: >-
+    kagent Agent ex-02-mcp-actor-jwt/notes-agent: answers questions about a small notebook
+    through MCP server ex-02-notes-mcp, with its own identity.
+  source:
+    repository:
+      url: https://github.com/archistrate/archistrate-workloads
+      subfolder: examples/02-mcp-actor-jwt
+  mcpServers:
+    - kind: MCPServer
+      name: ex-02-notes-mcp
