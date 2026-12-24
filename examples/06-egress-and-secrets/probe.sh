@@ -76,7 +76,7 @@ probe_actor() {
   local name atespace="$2" env dir log="" lines="" deadline rc=1
   name="probe-$1-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   env="$(_probe_env "$3" "$PROBE_DECOY")" || return 1
-  dir="$(mktemp -d)"
+  dir="$(mktemp -d "$TMP/probe.XXXXXX")"  # in the caller's directory, which an interrupt also removes
   _probe_template "$name" "$atespace" "$env" >"$dir/template.json"
   printf '%s' "$4" >"$dir/egress.json"
   [[ "$atespace" == "$EX_NAMESPACE" ]] || _probe_atespace_exists || ex_ate create atespace "$atespace" >/dev/null
