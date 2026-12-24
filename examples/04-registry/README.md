@@ -62,6 +62,8 @@ examples/04-registry/teardown.sh   # asks you to sign in, unpublishes, then remo
 * The registry's `search` matches entry **names** only. `catalog-agent` is told to list everything and read the
   descriptions, so write descriptions that say what an entry can do and who may call it.
 * An MCP server entry has either a `remote` (this one) or a `source`, never both.
+* The actor's attempt to publish gets the answer `JWT token required`, although it did send its token. The gateway's log
+  has the real reason: `token uses the unknown key`, because Keycloak didn't sign it.
 * The negative checks use the [probe actors of 02-mcp-actor-jwt](../02-mcp-actor-jwt/README.md#why-the-negative-checks-use-probe-actors)
   with this example's own [script](probe/actor.sh). The attempts to publish use `dryRun`, so even a missing control
   wouldn't change the catalog.
@@ -96,7 +98,7 @@ examples/04-registry/teardown.sh   # asks you to sign in, unpublishes, then remo
   ok   it may read: list_agents answers
     get_agent get_deployment get_model get_plugin get_prompt get_runtime get_server get_skill list_a…
   ok   the registry MCP server offers it only tools that read
-    publish: 401 authentication failed
+    publish: 401 {"error":"unauthorized","error_description":"JWT token required"}
   ok   it can't publish: the REST API refuses an actor's token (401)
     direct: 000 curl: (6) Could not resolve host: agentregistry.agentregistry.svc.cluster.local
   ok   the server itself is out of the sandbox's reach
