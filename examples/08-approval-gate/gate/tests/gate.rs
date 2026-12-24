@@ -122,7 +122,7 @@ fn approve(store: &Store, id: &str) {
     wf["status"] = json!({"phase": "Running", "nodes": {"n1": {
         "type": "Suspend", "templateName": "approval", "phase": "Succeeded",
         "finishedAt": "2026-12-24T10:00:00Z",
-        "outputs": {"parameters": [{"name": "decision", "value": "approve"}]},
+        "outputs": {"parameters": [{"name": "approve-or-reject", "value": "approve"}]},
     }}});
 }
 

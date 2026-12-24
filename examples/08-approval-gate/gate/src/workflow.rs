@@ -12,7 +12,8 @@ pub const REQUESTED_BY: &str = "examples.platform.archistrate.dev/requested-by";
 /// Its suspend and publish steps, by the name of their template.
 const APPROVAL: &str = "approval";
 const PUBLISH: &str = "publish";
-const DECISION: &str = "decision";
+/// Its parameter, which is the label of the field in the UI.
+const DECISION: &str = "approve-or-reject";
 
 // argo-server writes these from the verified login of whoever acted last.
 const ACTOR_ID: &str = "/metadata/labels/workflows.argoproj.io~1actor";
@@ -126,7 +127,8 @@ pub fn state(workflow: &Value) -> State {
             }
         }
         Some(("Succeeded", Some("reject"))) => State::Rejected,
-        Some(("Succeeded", Some("no-answer"))) => State::NoAnswer,
+        // `choose`: a person sent the form without choosing.
+        Some(("Succeeded", Some("no-answer" | "choose"))) => State::NoAnswer,
         _ => State::Failed,
     }
 }
@@ -162,7 +164,7 @@ mod tests {
         wf["status"] = json!({"phase": "Running", "nodes": {"n1": {
             "type": "Suspend", "templateName": "approval", "phase": "Succeeded",
             "finishedAt": "2026-12-24T10:00:00Z",
-            "outputs": {"parameters": [{"name": "decision", "value": decision}]},
+            "outputs": {"parameters": [{"name": DECISION, "value": decision}]},
         }}});
         wf
     }
@@ -175,7 +177,7 @@ mod tests {
             ("erin", "0b1c")
         );
 
-        for other in ["reject", "no-answer", "APPROVE", ""] {
+        for other in ["reject", "no-answer", "choose", "APPROVE", ""] {
             assert!(approval(&workflow(other)).is_err(), "{other}");
         }
         // Forged outputs, a stopped workflow, or a Kubernetes token without a user name.
@@ -209,6 +211,7 @@ mod tests {
         assert_eq!(state(&new), State::Waiting);
         assert_eq!(state(&workflow("reject")), State::Rejected);
         assert_eq!(state(&workflow("no-answer")), State::NoAnswer);
+        assert_eq!(state(&workflow("choose")), State::NoAnswer);
         assert_eq!(state(&workflow("approve")), State::Publishing);
 
         let mut published = workflow("approve");

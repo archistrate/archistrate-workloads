@@ -25,7 +25,7 @@ pub fn message(ui: &str, namespace: &str, id: &str, answer_within: &str) -> Mess
         body: format!(
             "Request {id} waits for your decision. Without an answer within {answer_within} it \
              counts as rejected. Sign in, click the step \"approval\" and its RESUME button, \
-             and choose: {link}"
+             and choose approve or reject in the dropdown: {link}"
         ),
         link,
     }

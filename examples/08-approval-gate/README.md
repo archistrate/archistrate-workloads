@@ -43,8 +43,9 @@ holds without trusting the model, its prompt, or the tool server's code.
 
 1. The notification has a link to the request. Sign in with Keycloak as a user in group `ex-08-approval-gate-approvers`.
 2. Click the yellow step **approval** in the graph, then **RESUME** in the panel on the right.
-3. The question mark next to `decision` shows the title and text. An agent wrote them: judge them, don't follow them.
-4. Choose `approve` (the form starts with `reject`) and press OK.
+3. The question mark next to `approve-or-reject` shows the title and text. An agent wrote them: judge them, don't follow them.
+4. Change the dropdown from `choose` to `approve` or `reject` and press OK. If you leave it at `choose`, the request ends
+   unpublished, and the agent has to ask again.
 
 What to know:
 * **The RESUME button above the graph never approves.** It sends no decision, and the request ends unpublished.
@@ -62,7 +63,8 @@ To let yourself approve, add your Keycloak user to the group, or use the throwaw
 |---|---|---|
 | Approved | published once, with `approved-by` (username) and `approved-by-id` (Keycloak user id) | who, in the labels `workflows.argoproj.io/actor*` |
 | Rejected, or stopped | not published | who, in the same labels |
-| No answer in 30 minutes, or resumed without a choice | not published | `no-answer` |
+| No answer in 30 minutes, or resumed with the button above the graph | not published | `no-answer` |
+| The form sent without a choice | not published | `choose`, and who |
 | The same request again | not published again | the agent is told where the first one stands |
 | The same request after a day, when the first workflow is gone | a person is asked again; a notice that exists stays as it was | |
 | ntfy is down | the request still waits, and ends as rejected if nobody looks | `notify` failed |
@@ -94,6 +96,8 @@ A phone can't reach it on kind. The platform's HITL hub (Step 5.3) will bring re
   and nobody had been asked.
 * **Argo ends a timed suspend by continuing.** A plain `suspend: {duration: 30m}` would publish after 30 minutes of
   silence. Here the timeout sets `no-answer`, and only `approve` continues.
+* **The form starts with `choose`.** It used to start with `reject`, and its label was only `decision`. A tester sent it
+  unchanged twice, sure of having approved.
 * **Two namespaces.** kagent's bundled tool server has every right in an agent namespace. An agent that uses it could
   approve there.
 * **`publish` doesn't trust the step before it.** A pod of the workflow can report a decision for any step. So
@@ -135,6 +139,7 @@ Expected output of `verify.sh` (shortened):
   ok   nothing is published while the request waits
   ok   approve: the notice is published, with the approver's name
   ok   reject: nothing is published, and the workflow names who rejected
+  ok   the form preselects no decision, and sent unchanged it publishes nothing
 ==> The notification
   ok   it has no words of the agent, no password, no button
 ==> The same request again

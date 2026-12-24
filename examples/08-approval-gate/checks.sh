@@ -55,7 +55,7 @@ wait_until() { # <seconds> <command...>
 }
 asks() { [[ "$(step "$1" approval | jq -r '.phase')" == Running ]]; }
 ended() { [[ "$(workflow "$1" | jq -r '.status.phase')" =~ ^(Succeeded|Failed|Error)$ ]]; }
-decision() { step "$1" approval | jq -r '.outputs.parameters[]? | select(.name == "decision") | .value // "none"'; }
+decision() { step "$1" approval | jq -r --arg n "$DECISION" '.outputs.parameters[]? | select(.name == $n) | .value // "none"'; }
 actor() { workflow "$1" | jq -r --arg l "$ARGO_LABEL" '.metadata.labels | "\(.[$l + "/action"]) \(.[$l + "/actor-preferred-username"])"'; }
 waiting_request() { # <title> <text>: submit, wait for the approval step, print the id
   local id
@@ -95,7 +95,7 @@ decide() { # <who> <id> <decision>: what the UI's Resume form sends
   local selector status
   selector="id=$(step "$2" approval | jq -r .id)"
   status="$(argo "$1" PUT "workflows/$GATE_NAMESPACE/$2/set" \
-    "$(jq -nc --arg s "$selector" --arg d "$3" '{nodeFieldSelector: $s, outputParameters: ({decision: $d} | tojson)}')")"
+    "$(jq -nc --arg s "$selector" --arg n "$DECISION" --arg d "$3" '{nodeFieldSelector: $s, outputParameters: ({($n): $d} | tojson)}')")"
   [[ "$status" == 200 ]] || { note "set: $status $(cat "$TMP/answer")"; return 1; }
   resume "$1" "$2"
 }
@@ -130,8 +130,8 @@ extra_fields_refused() {
     '.spec.podSpecPatch = "{}"' '.spec.activeDeadlineSeconds = 1' '.spec.arguments.artifacts = [{name: "a"}]'
 }
 extra_parameters_refused() {
-  all_refused '.spec.arguments.parameters += [{name: "decision", value: "approve"}]' \
-    '.spec.arguments.parameters[1].name = "decision"' 'del(.spec.arguments.parameters[1])' \
+  all_refused ".spec.arguments.parameters += [{name: \"$DECISION\", value: \"approve\"}]" \
+    ".spec.arguments.parameters[1].name = \"$DECISION\"" 'del(.spec.arguments.parameters[1])' \
     '.spec.arguments.parameters[1] = .spec.arguments.parameters[0]' \
     '.spec.arguments.parameters[1] |= (del(.value) | .valueFrom = {expression: "1"})' \
     '.spec.arguments.parameters[1].globalName = "x"' '.spec.arguments.parameters[1].value = "{{workflow.uid}}"' \
@@ -171,7 +171,7 @@ tool_refused_by_argo() { # on $WAITING, with a real token of the tool server's S
     grep -qiE 'forbidden|denied|not allowed' "$TMP/answer" || { note "$call: $status $(cat "$TMP/answer")"; return 1; }
   done <<EOF
 resume|PUT|workflows/$GATE_NAMESPACE/$WAITING/resume|{}
-set|PUT|workflows/$GATE_NAMESPACE/$WAITING/set|{"nodeFieldSelector":"$selector","outputParameters":"{\"decision\":\"approve\"}"}
+set|PUT|workflows/$GATE_NAMESPACE/$WAITING/set|{"nodeFieldSelector":"$selector","outputParameters":"{\"$DECISION\":\"approve\"}"}
 set phase|PUT|workflows/$GATE_NAMESPACE/$WAITING/set|{"nodeFieldSelector":"$selector","phase":"Succeeded"}
 stop|PUT|workflows/$GATE_NAMESPACE/$WAITING/stop|{}
 terminate|PUT|workflows/$GATE_NAMESPACE/$WAITING/terminate|{}
@@ -259,6 +259,13 @@ reject_publishes_nothing() {
   local id; id="$(waiting_request "Reject $RUN" "text")" && decide approver "$id" reject \
     && stays_unpublished "$id" reject "Resume $(username approver)"
 }
+# The form as it opens: OK sends the value that is preselected.
+unchanged_form_publishes_nothing() {
+  local id preselected; id="$(waiting_request "Unchanged $RUN" "text")" || return 1
+  preselected="$(step "$id" approval | jq -r --arg n "$DECISION" '.inputs.parameters[] | select(.name == $n) | .default')"
+  [[ "$preselected" == choose ]] && decide approver "$id" "$preselected" \
+    && stays_unpublished "$id" choose "Resume $(username approver)"
+}
 plain_resume_publishes_nothing() {
   local id; id="$(waiting_request "Plain $RUN" "text")" || return 1
   [[ "$(argo approver PUT "workflows/$GATE_NAMESPACE/$id/resume" '{}')" == 200 ]] \
@@ -307,6 +314,7 @@ decision_checks() { # <id of a waiting request>
   check "approve: the notice is published, with the approver's name" approve_publishes "$1"
   check "the name and id in the notice are from the login" notice_by_approver "$1"
   check "reject: nothing is published, and the workflow names who rejected" reject_publishes_nothing
+  check "the form preselects no decision, and sent unchanged it publishes nothing" unchanged_form_publishes_nothing
   check "resume without a choice: nothing is published" plain_resume_publishes_nothing
   check "stop: nothing is published" stop_publishes_nothing
   check "an approved workflow whose name isn't its request's id publishes nothing" wrong_name_publishes_nothing
@@ -410,10 +418,10 @@ checks_begin() {
 # workflow could report one for the approval step.
 unanswered_begin() {
   UNANSWERED="$(waiting_request "Silence $RUN" "text")" && FORGED="$(waiting_request "Forged $RUN" "text")" || return 1
-  jq -n --arg node "$(step "$FORGED" approval | jq -r .id)" --arg wf "$FORGED" '{
+  jq -n --arg node "$(step "$FORGED" approval | jq -r .id)" --arg wf "$FORGED" --arg n "$DECISION" '{
     apiVersion: "argoproj.io/v1alpha1", kind: "WorkflowTaskResult",
     metadata: {name: $node, labels: {"workflows.argoproj.io/workflow": $wf}},
-    outputs: {parameters: [{name: "decision", value: "approve"}]}}' \
+    outputs: {parameters: [{name: $n, value: "approve"}]}}' \
     | kubectl -n "$GATE_NAMESPACE" --as "system:serviceaccount:$GATE_NAMESPACE:gate-notify" create -f - >/dev/null
 }
 unanswered_end() { # Argo deletes only the results its own pods report

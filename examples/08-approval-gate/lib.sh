@@ -23,6 +23,8 @@ AGENT="notice-agent"
 AGENT_REF="$EX_NAMESPACE/$AGENT"
 SERVER="approval-mcp"
 TEMPLATE="publish-notice"
+# The parameter with the decision: the label of the field in the UI (manifests/gate/workflow-template.yaml).
+DECISION="approve-or-reject"
 # Where the workflows, the tool server and ntfy run. kagent doesn't watch it.
 GATE_NAMESPACE="$EX_NAMESPACE-workflows"
 # The route's audience (manifests/gate/gateway.yaml = manifests/agent/agent.yaml actorJwt).

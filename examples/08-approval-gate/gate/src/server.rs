@@ -99,7 +99,7 @@ fn answer(id: &str, state: State, new: bool) -> String {
         State::Waiting => "is waiting for a person's decision. Nothing is published yet",
         State::Rejected => "was rejected. Nothing was published",
         State::NoAnswer => {
-            "was not approved in time, which counts as rejected. Nothing was published"
+            "ended without a decision, which counts as rejected. Nothing was published"
         }
         State::Publishing => "was approved and is being published",
         State::Published => "was approved and published",
