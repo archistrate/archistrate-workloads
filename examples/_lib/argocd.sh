@@ -8,11 +8,10 @@
 # It syncs examples/<NN-name>/manifests/ into namespace ex-<NN-name> and carries
 # the resources finalizer, so deleting it cascades to everything it synced.
 #
-# Repo credential (while the repo is private, D18): Secret
-# repo-archistrate-workloads in argocd, shared by all examples and kept on
-# teardown. Its token comes from ARGOCD_WORKLOADS_REPO_TOKEN, else the
-# existing Secret, else ARGOCD_REPO_TOKEN (fine-grained, read-only Contents on
-# archistrate-workloads). EX_REPO_PUBLIC=1 skips it once the repo is public.
+# Repo credential: none for a public repo. A private EX_REPO_URL (a fork) needs
+# the Secret repo-<name> in argocd, shared by all examples and kept on teardown.
+# Its token comes from ARGOCD_WORKLOADS_REPO_TOKEN, else the existing Secret,
+# else ARGOCD_REPO_TOKEN (fine-grained, read-only Contents on that repo).
 # ---------------------------------------------------------------------------
 
 # shellcheck source=config.sh
@@ -25,8 +24,18 @@ _ex_git_can_read() {
     ls-remote "$EX_REPO_URL" HEAD >/dev/null 2>&1
 }
 
+# Ignores the user's own Git config, which could sign in or rewrite the URL to SSH.
+_ex_git_is_public() {
+  GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git ls-remote "$EX_REPO_URL" HEAD >/dev/null 2>&1 </dev/null
+}
+
 ex_repo_credential() {
-  [[ "${EX_REPO_PUBLIC:-0}" == "1" ]] && { ex_ok "EX_REPO_PUBLIC=1: no Argo CD repo credential needed"; return 0; }
+  ex_require git
+  if _ex_git_is_public; then
+    ex_ok "$EX_REPO_URL is public: Argo CD needs no credential"
+    return 0
+  fi
 
   local secret user token="" source=""
   secret="repo-$(basename "${EX_REPO_URL%.git}")"
@@ -39,12 +48,12 @@ ex_repo_credential() {
   elif [[ -n "${ARGOCD_REPO_TOKEN:-}" ]]; then
     token="$ARGOCD_REPO_TOKEN"; source="ARGOCD_REPO_TOKEN"
   else
-    ex_die "Argo CD cannot read the private $EX_REPO_URL. Export ARGOCD_WORKLOADS_REPO_TOKEN (fine-grained, read-only Contents on archistrate-workloads), or EX_REPO_PUBLIC=1 once the repo is public."
+    ex_die "Argo CD cannot read the private $EX_REPO_URL. Export ARGOCD_WORKLOADS_REPO_TOKEN (fine-grained, read-only Contents on that repo)."
   fi
 
-  ex_require git base64
+  ex_require base64
   _ex_git_can_read "$user" "$token" \
-    || ex_die "$source cannot read $EX_REPO_URL. Give the fine-grained token read access to archistrate-workloads, or export ARGOCD_WORKLOADS_REPO_TOKEN."
+    || ex_die "$source cannot read $EX_REPO_URL. Give the fine-grained token read access to it, or export ARGOCD_WORKLOADS_REPO_TOKEN."
 
   kubectl -n "$EX_ARGOCD_NAMESPACE" create secret generic "$secret" \
     --from-literal=type=git \
