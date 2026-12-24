@@ -36,8 +36,7 @@ edge_accepted() {
   local name
   for name in edge-mcp edge-agent; do
     all_true "$EX_NAMESPACE" httproutes.gateway.networking.k8s.io "$name" \
-      && all_true "$EX_NAMESPACE" trafficpolicies.gateway.kgateway.dev "$name" \
-      && all_true "$EX_NAMESPACE" gatewayextensions.gateway.kgateway.dev "$name-jwt" || return 1
+      && all_true "$EX_NAMESPACE" trafficpolicies.gateway.kgateway.dev "$name" || return 1
   done
   all_true kagent-system httproutes.gateway.networking.k8s.io "edge-agent-$EX_APP" \
     && all_true kagent-system agentgatewaypolicies.agentgateway.dev "edge-agent-$EX_APP"
@@ -51,8 +50,9 @@ tokens_differ() {
     && claims bob | jq -e --arg a "$AUDIENCE" --arg r "$ROLE" '.aud == $a and (.groups | index("kagent-user") and (index($r) | not))' >/dev/null \
     && claims kagent | jq -e --arg r "$ROLE" '.aud == "kagent" and (.groups | index($r))' >/dev/null
 }
-sessions() { ex_kagent_sessions "$(username alice)" "$(user_password alice)" list "$AGENT_REF" | wc -l; }
-one_more_session() { [[ "$(sessions)" == "$((SESSIONS_BEFORE + 1))" ]]; }
+sessions() { ex_kagent_sessions "$(username "$1")" "$(user_password "$1")" list "$AGENT_REF" | wc -l; }
+one_more_session() { [[ "$(sessions alice)" == "$((ALICE_BEFORE + 1))" ]]; }
+no_other_session() { one_more_session && [[ "$(sessions bob)" == "$BOB_BEFORE" ]]; }
 # By position in the log, not by time: the cluster's clock can differ from this machine's.
 only_alice_reached_the_server() {
   server_calls | jq -se --argjson n "$CALLS_BEFORE" --arg sub "$ALICE" \
@@ -87,7 +87,7 @@ sign_in || ex_die "sign-in failed."
 ALICE="$(claims alice | jq -r .sub)"
 check "the tokens differ in one thing each: bob has no edge role, the kagent token another audience" tokens_differ
 CALLS_BEFORE="$(server_calls | wc -l)"
-SESSIONS_BEFORE="$(sessions)"
+ALICE_BEFORE="$(sessions alice)" BOB_BEFORE="$(sessions bob)"
 
 ex_log "alice, from outside, through the edge gateway"
 check "she sees the MCP server's tools" tools_are alice '["read_notice","whoami"]'
@@ -98,6 +98,9 @@ check "she gets an answer from the Agent" agent_says "lantern-harbor-42" alice "
 check "the conversation belongs to her, not to a shared account" one_more_session
 
 ex_log "Refused at the edge, on both endpoints"
+# Fresh tokens: a turn of a real model can take minutes, and an expired token is refused
+# for another reason.
+sign_in || ex_die "sign-in failed."
 check "no token (401)" refused '^401 .*Jwt is missing' nobody
 check "a forged token (401)" refused '^401 .*Jwt verification fails' forged
 check "alice's token for another audience (403)" refused '^403 .*Audiences in Jwt are not allowed' kagent
@@ -115,7 +118,7 @@ check "agentgateway asks for a token itself (401)" answers '^401 ' nobody "$INSI
 check "and for the audience (401)" answers '^401 ' kagent "$INSIDE_URL" "$(message hello)"
 check "and for the role (403)" answers '^403 ' bob "$INSIDE_URL" "$(message hello)"
 check "only alice's calls reached the server, without her token" only_alice_reached_the_server
-check "none of the refused calls started a conversation" one_more_session
+check "none of the refused calls started a conversation" no_other_session
 
 ex_log "Not on the Internet"
 check "no plain-HTTP route, the only listener the Cloudflare tunnel uses (404)" no_plain_http

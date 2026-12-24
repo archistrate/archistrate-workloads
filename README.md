@@ -51,6 +51,7 @@ See [examples/README.md](examples/README.md) for the catalog and the prerequisit
 ```bash
 scripts/lint.sh                 # shellcheck + yamllint
 scripts/render.sh kind dev prod # render every unit and example, then kubeconform
+scripts/test.sh                 # shell tests (no cluster)
 scripts/rust.sh                 # every Cargo workspace: fmt, clippy, tests, licenses
 ```
 

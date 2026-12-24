@@ -29,7 +29,8 @@ Each `examples/<NN-name>/` has `deploy.sh`, `verify.sh`, `teardown.sh`, `README.
 | `config.sh` | settings (label domain, repo URL, revision, allowed contexts), logging, `ex_init` |
 | `guard.sh` | `ex_guard`: refuse unless the kube context is an allow-listed kind cluster |
 | `argocd.sh` | repo credential, `ex_app_apply` / `ex_app_wait` / `ex_app_delete` |
-| `keycloak.sh` | kcadm in the Keycloak pod, realm roles (and their way into tokens), groups, service-account grants, throwaway users, the platform's realm sync |
+| `keycloak.sh` | kcadm in the Keycloak pod, realm roles (and their way into tokens), groups, a client's device flow and audience, service-account grants, throwaway users, the platform's realm sync |
+| `oidc.sh` | sign in as a user: the browser path through an oauth2-proxy, the device flow (for a person or scripted), client credentials |
 | `registry.sh` | Agent Registry `/v0/apply` and delete, leftover check |
 | `kafka.sh` | wait for `KafkaTopic`/`KafkaUser` readiness, copy the Strimzi CA, run a Kafka client Job as a given identity |
 | `rustfs.sh` | an example's RustFS bucket and per-ServiceAccount policies (create, delete, leftovers) via an `rc` pod |
@@ -46,6 +47,7 @@ negative checks; `teardown.sh` ends with the leftover check.
 ```bash
 scripts/lint.sh                    # shellcheck + yamllint
 scripts/render.sh kind dev prod    # render units and examples per env, then kubeconform
+scripts/test.sh                    # shell tests: examples/*/tests/*_test.sh (no cluster)
 scripts/rust.sh                    # every Cargo workspace: fmt, clippy, tests, license allow-list (deny.toml)
 ```
 
