@@ -4,7 +4,8 @@
 # something that answers like kagent: no Argo CD, Substrate or model. Sourced after
 # lib.sh, with TMP set to a private directory.
 #
-# Cost: three agent runs, one for the schedule and two for events. The calls that probe
+# Cost: three agent runs, one for the schedule and two for events (one more when the
+# limit's minute rolls over at the wrong moment). The calls that probe
 # the route ask for a task that doesn't exist, so none of them starts a run. All of them
 # count against the route's limits (4 a minute, 20 an hour): about ten calls, so
 # verify.sh fits about twice into an hour.
@@ -93,21 +94,32 @@ an_invalid_event_is_dead_lettered() {
     || { sed 's/^/    /' "$TMP/letter" >&2; return 1; }
 }
 
-# Six calls at once: at most four pass, and the event right after them meets a used-up limit.
-LIMITED="limit-$RUN_ID"
+# Six calls at once: at most four pass, and an event right after them meets a used-up limit.
 the_route_is_rate_limited() {
   local got
   got="$(statuses waker --url "$AGENT_URL" --times 6)" || return 1
   echo "    six calls: $got" >&2
   grep -qw 429 <<<"$got" && (( $(grep -ow 200 <<<"$got" | wc -l) <= 4 ))
 }
+# The route's minute is a fixed window. When it starts anew between the six calls and the
+# event, nothing refuses the event and it proves nothing: once more, for one more run.
+EVENT_RUNS=1 # the event of the duplicate check
 a_refused_call_is_retried() {
-  publish "$LIMITED" || return 1
-  wait_logged "$LIMITED" retry 1 60 || return 1
-  wait_logged "$LIMITED" completed 1 420 || return 1
-  logged "$LIMITED" retry | jq -r '"    try failed: \(.reason)"' >&2
-  [[ "$(logged "$LIMITED" retry | jq -r .reason | sort -u)" == rate_limited ]] \
-    && (( $(logged "$LIMITED" completed | wc -l) == 1 ))
+  local try id
+  for try in 1 2 3; do
+    (( try == 1 )) || the_route_is_rate_limited || return 1
+    id="limit-$RUN_ID-$try"
+    publish "$id" && wait_logged "$id" completed 1 420 || return 1
+    EVENT_RUNS=$((EVENT_RUNS + 1))
+    if [[ -n "$(logged "$id" retry)" ]]; then
+      logged "$id" retry | jq -r '"    try failed: \(.reason)"' >&2
+      [[ "$(logged "$id" retry | jq -r .reason | sort -u)" == rate_limited ]] \
+        && (( $(logged "$id" completed | wc -l) == 1 ))
+      return
+    fi
+    echo "    the limit's minute was over before the event came" >&2
+  done
+  return 1
 }
 
 # The deployed schedule: ready, and its pod's own log says when it ticks next. This is

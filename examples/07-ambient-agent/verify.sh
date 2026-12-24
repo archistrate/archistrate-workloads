@@ -58,7 +58,7 @@ check "in kagent: all ticks together started one agent run" sessions_grew_by 1
 event_checks
 
 ex_log "In kagent"
-check "two events, three records: two agent runs" sessions_grew_by 2
+check "one agent run for each event, also for the one that came twice" sessions_grew_by "$EVENT_RUNS"
 
 if (( failures )); then ex_die "$failures check(s) failed."; fi
 ex_log "All checks passed."
