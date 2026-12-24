@@ -21,7 +21,9 @@ if kubectl -n "$EX_ARGOCD_NAMESPACE" get application "$EX_APP" >/dev/null 2>&1; 
   ex_log "Stopping the events (auto-sync off, EventSource and Sensor deleted)"
   kubectl -n "$EX_ARGOCD_NAMESPACE" patch application "$EX_APP" --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}' >/dev/null
   kubectl -n "$EX_NAMESPACE" delete eventsources.argoproj.io,sensors.argoproj.io -l "$EX_SELECTOR" --wait=true --timeout=120s >/dev/null
-  kubectl -n "$EX_NAMESPACE" wait pods -l 'sensor-name=alerts' --for=delete --timeout=120s >/dev/null
+  if [[ -n "$(kubectl -n "$EX_NAMESPACE" get pods -l 'sensor-name=alerts' -o name)" ]]; then
+    kubectl -n "$EX_NAMESPACE" wait pods -l 'sensor-name=alerts' --for=delete --timeout=120s >/dev/null
+  fi
 fi
 
 ex_log "Deleting the waker's kagent sessions"

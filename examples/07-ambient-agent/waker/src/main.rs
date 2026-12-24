@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::message::Message;
-use rdkafka::producer::{FutureProducer, FutureRecord};
+use rdkafka::producer::{FutureProducer, FutureRecord, Producer};
 use rdkafka::{Offset, TopicPartitionList};
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
@@ -187,7 +187,11 @@ async fn publish(args: Publish) -> Result<()> {
         let delivery = producer
             .send(record, Duration::from_secs(20))
             .await
-            .map_err(|(e, _)| e)
+            .map_err(|(e, _)| match producer.client().fatal_error() {
+                // An idempotent producer without Write: the delivery says only "purged".
+                Some((_, reason)) => anyhow::anyhow!("{e}: {reason}"),
+                None => e.into(),
+            })
             .with_context(|| format!("publish to {}", args.topic))?;
         println!(
             "{}",

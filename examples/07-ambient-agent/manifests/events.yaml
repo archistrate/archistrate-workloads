@@ -33,10 +33,11 @@ spec:
     persistence:
       accessMode: ReadWriteOnce
       volumeSize: 100Mi
-    # Merged over the controller's defaults, which are for three replicas and 1 GB.
+    # Merged over the controller's defaults, which are for three replicas. Sizes are
+    # numbers: "50MB" would be read as 0, no limit.
     streamConfig: |
       replicas: 1
-      maxBytes: 50MB
+      maxBytes: 52428800
       maxAge: 24h
     metadata:
       labels:
@@ -46,14 +47,22 @@ spec:
         requests: {cpu: 20m, memory: 32Mi}
         limits: {cpu: 500m, memory: 128Mi}
 ---
-# No token, no Role: neither the EventSource nor the Sensor calls the Kubernetes API.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: argo-events
+  name: alerts-eventsource
   annotations:
     argocd.argoproj.io/sync-wave: "0"
 automountServiceAccountToken: false
+---
+# No Role: its triggers are HTTP calls. It keeps its token only because a Sensor doesn't
+# start without one.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: alerts-sensor
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: Sensor
@@ -65,12 +74,14 @@ spec:
   eventBusName: default
   replicas: 1
   template:
-    serviceAccountName: argo-events
+    serviceAccountName: alerts-sensor
     metadata:
       labels:
         examples.platform.archistrate.dev/name: 07-ambient-agent
     securityContext:
       runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
       seccompProfile: {type: RuntimeDefault}
     container:
       resources:
@@ -102,11 +113,13 @@ spec:
       policy:
         status:
           allow: [200]
-      # Tries at 0, 15, 45 and 105 s: past one minute, the shorter limit of the agent's route.
+      # Four tries within about 2.5 minutes (measured; rateLimit below adds to the pauses): past
+      # one minute, the shorter limit of the agent's route.
+      # `factor` is a bare number: with quotes the Sensor is Ready, and drops every event.
       retryStrategy:
         steps: 4
         duration: 15s
-        factor: "2"
+        factor: 2
       # Only smooths a queue: it lets ten through at once after a quiet time. The limit that
       # holds is on the agent's route, which the platform owns.
       rateLimit:
@@ -133,7 +146,7 @@ spec:
         retryStrategy:
           steps: 8
           duration: 10s
-          factor: "2"
+          factor: 2
 ---
 apiVersion: argoproj.io/v1alpha1
 kind: EventSource
@@ -145,12 +158,14 @@ spec:
   eventBusName: default
   replicas: 1
   template:
-    serviceAccountName: argo-events
+    serviceAccountName: alerts-eventsource
     metadata:
       labels:
         examples.platform.archistrate.dev/name: 07-ambient-agent
     securityContext:
       runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
       seccompProfile: {type: RuntimeDefault}
     container:
       resources:
@@ -186,4 +201,4 @@ spec:
       connectionBackoff:
         steps: 10
         duration: 2s
-        factor: "2"
+        factor: 2

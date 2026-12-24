@@ -54,7 +54,6 @@ spec:
     matchLabels:
       eventsource-name: alerts
   policyTypes: [Ingress]
-  ingress: []
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -67,4 +66,3 @@ spec:
     matchLabels:
       sensor-name: alerts
   policyTypes: [Ingress]
-  ingress: []

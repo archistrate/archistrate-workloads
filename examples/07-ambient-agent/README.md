@@ -46,7 +46,7 @@ flowchart LR
 | What happens | What the pipeline does | Agent runs |
 |---|---|---|
 | The producer sends the event twice, or the EventSource or Sensor delivers it again | The A2A message id is a hash of the CloudEvent's `source` and `id`. kagent answers a repeat with the first run's task | 1 |
-| The call fails, times out, or gets a 429 | The waker answers 503; the Sensor tries again after 15, 30 and 60 s, with the same message id | at most 1 |
+| The call fails, times out, or gets a 429 | The waker answers 503; the Sensor tries three more times within about 2.5 minutes, with the same message id | at most 1 |
 | All four tries fail | The Sensor hands the event to `/dead-letter`; the letter names the last failure | at most 1 |
 | The run fails, or the agent asks a question | Dead letter at once: the same message id would only return the same failed run | 1 |
 | The event is invalid (no `ce_id`, not an alert) | Dead letter at once | 0 |
@@ -55,8 +55,8 @@ flowchart LR
 
 What to know about the limits:
 * The route counts **calls**, including retries and duplicates. It counts per gateway replica, in memory, so a restart
-  of the gateway resets it.
-* A flood ends in the dead-letter topic, not in a queue: an event waits less than two minutes for the hourly limit.
+  of the gateway resets it. Calls that it refuses (401, 403, 429) don't count, so nobody else can use the budget up.
+* A flood ends in the dead-letter topic, not in a queue: an event waits about 2.5 minutes for the hourly limit.
   To run dead letters later, publish them again with the same `ce_id`. Those that never ran will run.
 * kagent remembers a message id as long as the conversation exists (3 days on kind), and refuses it after that. A
   duplicate that comes later is dead-lettered, not run.
