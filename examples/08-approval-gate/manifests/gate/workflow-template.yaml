@@ -9,10 +9,11 @@
 #   * Argo ends a suspend with a duration by RESUMING it. So the timeout can't be the
 #     only gate: the decision then takes valueFrom.default, `no-answer`, which isn't
 #     `approve`.
-#   * The UI's form offers `decision` with `reject` preselected. Its input and output
-#     must have the same name, and no other input may exist: the UI sends every
-#     input back as an output. The RESUME button above the graph sends no decision, so
-#     it never approves.
+#   * The UI's form is a dropdown, and the parameter's name is its only label. So the name
+#     is the question, and `choose` comes first: a preselected answer gets sent unread.
+#     Sent as it is, `choose` publishes nothing. Input and output must have the same
+#     name, and no other input may exist: the UI sends every input back as an output.
+#     The RESUME button above the graph sends no decision, so it never approves.
 #   * `when` only skips the publish step. The step checks the decision and the
 #     approver's verified name itself. The quotes matter: without them Argo reads
 #     no-answer as a subtraction, and the workflow ends with an error.
@@ -54,7 +55,7 @@ spec:
         - - {name: approval, template: approval}
         - - name: publish
             template: publish
-            when: "'{{steps.approval.outputs.parameters.decision}}' == 'approve'"
+            when: "'{{steps.approval.outputs.parameters.approve-or-reject}}' == 'approve'"
 
     - name: notify
       metadata: {labels: {app.kubernetes.io/name: gate-notify}}
@@ -86,15 +87,15 @@ spec:
       suspend: {duration: 30m}
       inputs:
         parameters:
-          - name: decision
+          - name: approve-or-reject
             # What the form shows behind the question mark.
             description: >-
               An agent wrote this. Title: {{workflow.parameters.title}} | Text: {{workflow.parameters.text}}
-            default: reject
-            enum: [reject, approve]
+            default: choose
+            enum: [choose, approve, reject]
       outputs:
         parameters:
-          - name: decision
+          - name: approve-or-reject
             valueFrom: {supplied: {}, default: no-answer}
 
     # The gated action.
