@@ -1,0 +1,189 @@
+# ---------------------------------------------------------------------------
+# From the Kafka topic to the waker, with Argo Events (the platform's cluster-wide
+# controller; everything it creates runs in this namespace).
+#
+#   ex07.alerts.v1 -> EventSource -> EventBus -> Sensor -> waker /wake
+#                                                      `-> waker /dead-letter
+#
+# What each part guarantees:
+#   EventSource  commits a Kafka offset only after the bus has the event. A crash in
+#                between delivers the record again, with the same event id
+#                (<topic>:<partition>:<offset>), which the bus drops for 5 minutes.
+#   EventBus     keeps an event until the Sensor has acknowledged it.
+#   Sensor       atLeastOnce: acknowledges when the trigger is done, one event at a
+#                time. So one agent run at a time.
+#   waker        makes "at least once" harmless: a repeated event gets the first run.
+#
+# Waves: EventBus, then Sensor, then EventSource. The Sensor's consumer sees only events
+# that reach the bus after it exists.
+# ---------------------------------------------------------------------------
+# An EventSource and a Sensor use a bus in their own namespace; the platform's is in
+# argo-workflows-system. One replica: a restart delays events, the volume keeps them.
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: default
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  jetstream:
+    # An entry of the platform's list (argo-events-values.yaml configs.jetstream).
+    version: "2.10.10"
+    replicas: 1
+    persistence:
+      accessMode: ReadWriteOnce
+      volumeSize: 100Mi
+    # Merged over the controller's defaults, which are for three replicas and 1 GB.
+    streamConfig: |
+      replicas: 1
+      maxBytes: 50MB
+      maxAge: 24h
+    metadata:
+      labels:
+        examples.platform.archistrate.dev/name: 07-ambient-agent
+    containerTemplate:
+      resources:
+        requests: {cpu: 20m, memory: 32Mi}
+        limits: {cpu: 500m, memory: 128Mi}
+---
+# No token, no Role: neither the EventSource nor the Sensor calls the Kubernetes API.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: argo-events
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+automountServiceAccountToken: false
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: alerts
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  eventBusName: default
+  replicas: 1
+  template:
+    serviceAccountName: argo-events
+    metadata:
+      labels:
+        examples.platform.archistrate.dev/name: 07-ambient-agent
+    securityContext:
+      runAsNonRoot: true
+      seccompProfile: {type: RuntimeDefault}
+    container:
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 128Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+  dependencies:
+    - name: alert
+      eventSourceName: alerts
+      eventName: alert
+  triggers:
+    - template:
+        name: wake
+        http:
+          url: http://waker.ex-07-ambient-agent.svc.cluster.local:8080/wake
+          method: POST
+          # Above the waker's own limit for a run (290 s), so it is the waker that gives up.
+          timeout: 310
+          headers:
+            Content-Type: application/json
+          # The whole event, as it is: the waker judges it, also when it is broken.
+          payload:
+            - src: {dependencyName: alert}
+              dest: ""
+      atLeastOnce: true
+      policy:
+        status:
+          allow: [200]
+      # Tries at 0, 15, 45 and 105 s: past one minute, the shorter limit of the agent's route.
+      retryStrategy:
+        steps: 4
+        duration: 15s
+        factor: "2"
+      # Only smooths a queue: it lets ten through at once after a quiet time. The limit that
+      # holds is on the agent's route, which the platform owns.
+      rateLimit:
+        unit: Minute
+        requestsPerUnit: 4
+      # When the tries are used up. Keeps trying for ~20 minutes: after that, the event is
+      # only in the source topic. Not a Kafka trigger: see waker/src/dlq.rs.
+      dlqTrigger:
+        template:
+          name: dead-letter
+          http:
+            url: http://waker.ex-07-ambient-agent.svc.cluster.local:8080/dead-letter
+            method: POST
+            timeout: 30
+            headers:
+              Content-Type: application/json
+            payload:
+              - src: {dependencyName: alert}
+                dest: ""
+        atLeastOnce: true
+        policy:
+          status:
+            allow: [200]
+        retryStrategy:
+          steps: 8
+          duration: 10s
+          factor: "2"
+---
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: alerts
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  eventBusName: default
+  replicas: 1
+  template:
+    serviceAccountName: argo-events
+    metadata:
+      labels:
+        examples.platform.archistrate.dev/name: 07-ambient-agent
+    securityContext:
+      runAsNonRoot: true
+      seccompProfile: {type: RuntimeDefault}
+    container:
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 128Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+  kafka:
+    alert:
+      url: kafka-kafka-bootstrap.kafka.svc:9096
+      topic: ex07.alerts.v1
+      # Required by the CRD; a consumer group reads every partition.
+      partition: "0"
+      consumerGroup:
+        groupName: ex07.alerts
+        oldest: true
+        rebalanceStrategy: range
+      # The client library's default speaks a protocol that Kafka 4 removed.
+      version: "3.6.0"
+      # The value stays bytes. With true, a value that isn't JSON is dropped here, and
+      # only a log line says so.
+      jsonBody: false
+      # OAuth over PLAIN (platform AUTH.md §4.7): the broker exchanges the Keycloak
+      # client's id and secret for a token. The EventSource can't do OAUTHBEARER here.
+      sasl:
+        mechanism: PLAIN
+        userSecret: {name: client-events, key: client-id}
+        passwordSecret: {name: client-events, key: client-secret}
+      tls:
+        caCertSecret: {name: kafka-cluster-ca, key: ca.crt}
+      connectionBackoff:
+        steps: 10
+        duration: 2s
+        factor: "2"

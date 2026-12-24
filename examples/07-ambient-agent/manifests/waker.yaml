@@ -1,0 +1,95 @@
+# ---------------------------------------------------------------------------
+# waker (Rust; ../waker): takes an event from the Sensor, calls the agent through
+# agentgateway as its own Keycloak client, and writes what fails for good to the
+# dead-letter topic. It keeps no state that matters, so a restart loses nothing.
+#
+# Its identity, Keycloak client ex-07-ambient-agent-waker, may do two things: call
+# this one agent (the platform's route, kagent-system/agent-caller-ex-07-ambient-agent)
+# and write to ex07.alerts.v1.dlq (KafkaUser). It has no realm role.
+# ---------------------------------------------------------------------------
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: waker
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: waker
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  selector:
+    app.kubernetes.io/name: waker
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: waker
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: waker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: waker
+        app.kubernetes.io/part-of: ex-07-ambient-agent
+    spec:
+      serviceAccountName: waker
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: waker
+          image: ghcr.io/archistrate/workloads/examples/07-ambient-agent/waker
+          args: [serve]
+          env:
+            - name: WAKER_AGENT_URL
+              value: http://agentgateway.agentgateway.svc.cluster.local:8080/agents/ex-07-ambient-agent/triage-agent
+            - {name: WAKER_DEAD_LETTER_TOPIC, value: ex07.alerts.v1.dlq}
+            - {name: WAKER_KAFKA_BOOTSTRAP, value: "kafka-kafka-bootstrap.kafka.svc:9096"}
+            - {name: WAKER_KAFKA_CA, value: /etc/waker/kafka-ca/ca.crt}
+            # The public issuer (CoreDNS rewrite): the gateway and the brokers check `iss`.
+            - name: WAKER_TOKEN_ENDPOINT
+              value: https://iam.kind.archistrate.dev/realms/platform/protocol/openid-connect/token
+            - {name: WAKER_EXTRA_CA, value: /etc/archistrate/gateway-ca/ca.crt}
+            - name: WAKER_CLIENT_ID
+              valueFrom: {secretKeyRef: {name: client-waker, key: client-id}}
+            - name: WAKER_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: client-waker, key: client-secret}}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 200m, memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: kafka-ca, mountPath: /etc/waker/kafka-ca, readOnly: true}
+            - {name: gateway-ca, mountPath: /etc/archistrate/gateway-ca, readOnly: true}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: kafka-ca, secret: {secretName: kafka-cluster-ca}}
+        - {name: gateway-ca, configMap: {name: kind-gateway-ca, optional: true}}

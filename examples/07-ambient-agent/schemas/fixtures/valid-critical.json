@@ -1,0 +1,9 @@
+{
+  "alert": "DiskFull",
+  "severity": "critical",
+  "summary": "/data is 100% full",
+  "producer_id": "fixture",
+  "seq": 1,
+  "event_time": "2026-12-23T00:00:00Z",
+  "ingest_time": "2026-12-23T00:00:01Z"
+}

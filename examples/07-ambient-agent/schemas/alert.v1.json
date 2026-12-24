@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/archistrate/archistrate-workloads/blob/main/examples/07-ambient-agent/schemas/alert.v1.json",
+  "title": "alert.v1",
+  "description": "An alert that wakes the triage agent (topic ex07.alerts.v1; CloudEvents attributes are in the headers).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["alert", "severity", "summary", "producer_id", "seq", "event_time", "ingest_time"],
+  "properties": {
+    "alert": {"type": "string", "minLength": 1, "maxLength": 100},
+    "severity": {"enum": ["info", "warning", "critical"]},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 1000},
+    "producer_id": {"type": "string"},
+    "seq": {"type": "integer", "minimum": 0},
+    "event_time": {"type": "string"},
+    "ingest_time": {"type": "string"}
+  }
+}

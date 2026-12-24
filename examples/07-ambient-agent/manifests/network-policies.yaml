@@ -1,0 +1,70 @@
+# Who may open a connection to what in this namespace. The waker has no login of its
+# own: whoever reaches it can spend an agent run, so only the Sensor may. Substrate
+# writes the policy of the agent's worker pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: waker
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: waker
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              sensor-name: alerts
+      ports:
+        - {protocol: TCP, port: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eventbus
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchLabels:
+      eventbus-name: default
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              eventsource-name: alerts
+        - podSelector:
+            matchLabels:
+              sensor-name: alerts
+      ports:
+        - {protocol: TCP, port: 4222}
+---
+# Nothing calls these two.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eventsource
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchLabels:
+      eventsource-name: alerts
+  policyTypes: [Ingress]
+  ingress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sensor
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  podSelector:
+    matchLabels:
+      sensor-name: alerts
+  policyTypes: [Ingress]
+  ingress: []
