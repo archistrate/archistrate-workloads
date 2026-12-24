@@ -25,6 +25,7 @@ AGENT="triage-agent"
 AGENT_REF="$EX_NAMESPACE/$AGENT"
 TOPIC="ex07.alerts.v1"
 DEAD_LETTER_TOPIC="$TOPIC.dlq"
+CONSUMER_GROUP="ex07.alerts"
 GATEWAY_URL="http://agentgateway.agentgateway.svc.cluster.local:8080"
 AGENT_URL="$GATEWAY_URL/agents/$AGENT_REF"
 # The platform's grants for this example (kagent tier, manifests/agent-callers.yaml).

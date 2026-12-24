@@ -5,8 +5,8 @@
 # Then the waker's kagent sessions: a session pins its Agent's Substrate actor template
 # and golden tag (platform ADR 0008 decision 4), and only its creator can delete it,
 # which here is the waker's Keycloak client. Then the Application, and last the
-# clients, topics and ACLs. kagent's runtime-revision GC (1-minute sweep) then deletes the
-# template and tag.
+# clients, topics, ACLs and the consumer group. kagent's runtime-revision GC (1-minute
+# sweep) then deletes the template and tag.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -48,11 +48,28 @@ for c in "${COMPONENTS[@]}"; do
 done
 ex_ok "client secrets deleted"
 
+# The EventSource's consumer group. Without members and offsets the brokers drop it too, but
+# only at their next 10-minute sweep. They refuse the delete while a member is still leaving:
+# try until the group is off the list.
+KAFKA_CLI="$(ex_platform_script scripts/kafka/kafka-cli.sh)"
+consumer_group() {
+  local groups
+  groups="$("$KAFKA_CLI" kafka-consumer-groups --list)" || { echo "kafka consumer groups: query failed"; return; }
+  grep -xF "$CONSUMER_GROUP" <<<"$groups" | sed 's/^/kafka consumer group /' || true
+}
+deadline=$((SECONDS + 90))
+while [[ -n "$(consumer_group)" ]]; do
+  (( SECONDS < deadline )) || ex_die "consumer group $CONSUMER_GROUP not deleted within 90s."
+  "$KAFKA_CLI" kafka-consumer-groups --delete --group "$CONSUMER_GROUP" >/dev/null 2>&1 || sleep 5
+done
+ex_ok "consumer group $CONSUMER_GROUP absent"
+
 # Objects without the example's label, for ex_leftovers. The platform owns the
 # namespace, its (then empty) atespace and the route to the agent.
 ex_extra_leftovers() {
   ex_ate_agent_objects "$EX_NAMESPACE" "$AGENT" "${TEMPLATE_UIDS[@]}" || echo "substrate atespace $EX_NAMESPACE: query failed"
   kubectl -n "$EX_NAMESPACE" get pods,pvc,deployments,statefulsets -o name | sed 's/^/kubernetes /'
+  consumer_group
 }
 
 ex_log "Waiting for kagent's GC to delete $AGENT's Substrate objects and the pods (up to ${EX_TIMEOUT}s)"
