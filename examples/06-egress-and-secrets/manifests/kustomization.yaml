@@ -1,0 +1,13 @@
+# Synced by Argo CD Application ex-06-egress-and-secrets (project `examples`) into the
+# platform-owned agent namespace ex-06-egress-and-secrets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-06-egress-and-secrets
+labels:
+  - pairs:
+      examples.platform.archistrate.dev/name: 06-egress-and-secrets
+    includeTemplates: true
+resources:
+  - egress.yaml
+  - runtime.yaml
+  - agent.yaml

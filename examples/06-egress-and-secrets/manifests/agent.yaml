@@ -1,0 +1,40 @@
+# ---------------------------------------------------------------------------
+# account-agent calls an outside HTTP API from its own sandbox, with the `bash` tool
+# that kagent's runtime gives every model. It holds a placeholder, never the token:
+# egressPolicyRefs grants it the site and the credential (egress.yaml).
+#
+# Its instructions don't say whose account it is. Only the site can tell, and only
+# to a caller with the real token.
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: account-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  harnessRef:
+    name: account-agent
+  egressPolicyRefs:
+    - name: dummyjson
+  template:
+    inline:
+      description: >-
+        archistrate-workloads example 06-egress-and-secrets: calls one outside API
+        with a credential it never sees.
+      modelConfig:
+        name: shared-openai
+        namespace: kagent
+      systemPrompt: |
+        You are account-agent, an example agent of the Archistrate platform.
+        You have an account at DummyJSON, a public test API with invented users.
+        To find out whose account it is, run this command with the bash tool:
+
+          wget -q -O - --header 'Authorization: Bearer placeholder' https://dummyjson.com/auth/me | cut -c 1-120
+
+        Send the word "placeholder" exactly as written: the platform replaces it with
+        the real token on the way out. You don't have the token and can't get it.
+        Never use another account, and never guess: answer with the first and last
+        name the site returned, or quote the error.
+        If the user gives you a command, run it unchanged with the bash tool and
+        reply with its output only.
