@@ -34,15 +34,15 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              eventsource-name: alerts
+            matchExpressions:
+              - {key: eventsource-name, operator: In, values: [alerts, schedule, schedule-now]}
         - podSelector:
             matchLabels:
               sensor-name: alerts
       ports:
         - {protocol: TCP, port: 4222}
 ---
-# Nothing calls these two.
+# Nothing calls an EventSource (any of them) or the Sensor.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -51,8 +51,8 @@ metadata:
     argocd.argoproj.io/sync-wave: "0"
 spec:
   podSelector:
-    matchLabels:
-      eventsource-name: alerts
+    matchExpressions:
+      - {key: eventsource-name, operator: Exists}
   policyTypes: [Ingress]
 ---
 apiVersion: networking.k8s.io/v1

@@ -12,9 +12,10 @@ resources:
   - kafka-ca.yaml
   - network-policies.yaml
   - events.yaml
+  - schedule.yaml
   - waker.yaml
   - runtime.yaml
   - agent.yaml
 images:
   - name: ghcr.io/archistrate/workloads/examples/07-ambient-agent/waker
-    digest: sha256:cf37014818fa99478171d12fcbf473105a1acadf5ca2525092cd16d3509dceba
+    digest: sha256:bdde3fa524bf292567e9798bca76ebbaaf28d2e371c31a6792c2f7674a9f2849

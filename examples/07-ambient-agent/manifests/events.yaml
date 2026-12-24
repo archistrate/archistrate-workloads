@@ -5,6 +5,8 @@
 #   ex07.alerts.v1 -> EventSource -> EventBus -> Sensor -> waker /wake
 #                                                      `-> waker /dead-letter
 #
+# The Sensor also takes the ticks of the schedule (schedule.yaml).
+#
 # What each part guarantees:
 #   EventSource  commits a Kafka offset only after the bus has the event. A crash in
 #                between delivers the record again, with the same event id
@@ -95,9 +97,18 @@ spec:
     - name: alert
       eventSourceName: alerts
       eventName: alert
+    - name: scheduled
+      eventSourceName: schedule
+      eventName: review
+    # verify.sh creates this EventSource for a minute, because nobody can fire a calendar
+    # by hand. A dependency without its EventSource just never happens.
+    - name: manual
+      eventSourceName: schedule-now
+      eventName: review
   triggers:
     - template:
         name: wake
+        conditions: alert
         http:
           url: http://waker.ex-07-ambient-agent.svc.cluster.local:8080/wake
           method: POST
@@ -138,6 +149,53 @@ spec:
               Content-Type: application/json
             payload:
               - src: {dependencyName: alert}
+                dest: ""
+        atLeastOnce: true
+        policy:
+          status:
+            allow: [200]
+        retryStrategy:
+          steps: 8
+          duration: 10s
+          factor: 2
+    # The same call for a tick, with the same retries. Its own trigger, so its own queue:
+    # a tick doesn't wait behind a flood of alerts.
+    - template:
+        name: tick
+        conditions: scheduled || manual
+        http:
+          url: http://waker.ex-07-ambient-agent.svc.cluster.local:8080/wake
+          method: POST
+          timeout: 310
+          headers:
+            Content-Type: application/json
+          # The first of the two that happened.
+          payload:
+            - src: {dependencyName: scheduled}
+              dest: ""
+            - src: {dependencyName: manual}
+              dest: ""
+      atLeastOnce: true
+      policy:
+        status:
+          allow: [200]
+      retryStrategy:
+        steps: 4
+        duration: 15s
+        factor: 2
+      dlqTrigger:
+        template:
+          name: tick-dead-letter
+          http:
+            url: http://waker.ex-07-ambient-agent.svc.cluster.local:8080/dead-letter
+            method: POST
+            timeout: 30
+            headers:
+              Content-Type: application/json
+            payload:
+              - src: {dependencyName: scheduled}
+                dest: ""
+              - src: {dependencyName: manual}
                 dest: ""
         atLeastOnce: true
         policy:

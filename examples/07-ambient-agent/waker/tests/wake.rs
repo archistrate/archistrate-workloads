@@ -20,8 +20,8 @@ use waker::token::TokenSource;
 #[derive(Default)]
 struct Fake {
     tokens: AtomicUsize,
-    /// message id -> task id: the runs that cost money.
-    runs: Mutex<HashMap<String, String>>,
+    /// message id -> task id and text: the runs that cost money.
+    runs: Mutex<HashMap<String, (String, String)>>,
     /// Statuses to answer before behaving normally.
     failures: Mutex<Vec<StatusCode>>,
     /// How runs end, if not completed.
@@ -51,11 +51,18 @@ async fn agent(
     }
     assert_eq!(body["method"], "SendMessage");
     let message_id = body["params"]["message"]["messageId"].as_str().unwrap();
-    let task = {
+    let text = body["params"]["message"]["parts"][0]["text"]
+        .as_str()
+        .unwrap();
+    let (task, first_text) = {
         let mut runs = fake.runs.lock().unwrap();
-        let next = format!("task-{}", runs.len() + 1);
+        let next = (format!("task-{}", runs.len() + 1), text.to_owned());
         runs.entry(message_id.to_owned()).or_insert(next).clone()
     };
+    if text != first_text {
+        let error = json!({"code": -32600, "message": "message ID was already used"});
+        return Ok(Json(json!({"jsonrpc": "2.0", "id": 1, "error": error})));
+    }
     if fake.lose_answer.swap(false, Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_secs(30)).await;
     }
@@ -137,6 +144,17 @@ fn alert(offset: u64, id: &str) -> Value {
     event(offset, id, &value.to_string())
 }
 
+/// The Sensor's request for a tick of the schedule: a new Argo id every time.
+fn tick(argo_id: &str, time: &str) -> Value {
+    let data = json!({
+        "eventTime": time, "metadata": {"alert": "ScheduledReview", "summary": "Check it"},
+    });
+    json!({
+        "context": {"id": argo_id, "type": "calendar", "source": "schedule", "subject": "review"},
+        "data": STANDARD.encode(data.to_string()),
+    })
+}
+
 impl Setup {
     async fn post(&self, path: &str, event: &Value) -> (u16, Value) {
         let url = format!("{}{path}", self.waker);
@@ -174,6 +192,32 @@ async fn a_duplicate_event_gets_the_first_run() {
     assert_eq!(s.runs(), 2);
     assert_eq!(s.fake.tokens.load(Ordering::SeqCst), 1, "one token for all");
     assert!(s.letters().is_empty());
+}
+
+#[tokio::test]
+async fn a_slot_of_the_schedule_is_one_run_however_often_it_ticks() {
+    let s = setup().await;
+    let early = tick("a", "2026-12-28 05:59:59.999 +0000 UTC m=+9.1");
+    let on_time = tick("b", "2026-12-28 06:00:00.001 +0000 UTC m=+9.2");
+    let next_week = tick("c", "2027-01-04 06:00:00.001 +0000 UTC m=+9.3");
+    assert_eq!(s.post("/wake", &early).await, completed("task-1"));
+    assert_eq!(s.post("/wake", &on_time).await, completed("task-1"));
+    assert_eq!(s.post("/wake", &next_week).await, completed("task-2"));
+    assert_eq!(s.runs(), 2);
+}
+
+#[tokio::test]
+async fn a_tick_that_used_up_its_retries_is_dead_lettered_with_its_slot() {
+    let s = setup().await;
+    let tick = tick("a", "2026-12-28 06:00:00.001 +0000 UTC m=+9.2");
+    *s.fake.failures.lock().unwrap() = vec![StatusCode::TOO_MANY_REQUESTS];
+    assert_eq!(s.post("/wake", &tick).await, retry("rate_limited"));
+    assert_eq!(
+        s.post("/dead-letter", &tick).await,
+        dead_lettered("retries_used_up")
+    );
+    assert_eq!(s.letters()[0]["event"]["id"], "review-2026-12-28T06:00:00Z");
+    assert_eq!(s.runs(), 0);
 }
 
 #[tokio::test]

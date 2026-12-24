@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Deploy example 07-ambient-agent (events): the Kafka topics, three Keycloak clients
-# with their Kafka ACLs, then an Argo CD Application with the event pipeline (EventBus,
-# EventSource, Sensor), the waker and the Agent. Idempotent.
+# Deploy example 07-ambient-agent: the Kafka topics, three Keycloak clients with their
+# Kafka ACLs, then an Argo CD Application with the event pipeline (EventBus, EventSource,
+# Sensor), the weekly schedule, the waker and the Agent. Idempotent.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
