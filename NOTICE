@@ -7,6 +7,3 @@ It deploys onto Archistrate Platform (https://github.com/archistrate/archistrate
 and references third-party container images and APIs, each under its own license.
 Third-party code vendored into this repository, if any, keeps its upstream
 LICENSE and NOTICE files.
-
-"Archistrate" is a trademark of Steven Englehardt. See
-https://github.com/archistrate/archistrate-platform/blob/main/TRADEMARKS.md.

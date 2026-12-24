@@ -1,0 +1,2 @@
+# GitHub's language bar skips examples/ as documentation, but this repo's code lives there.
+examples/** linguist-documentation=false

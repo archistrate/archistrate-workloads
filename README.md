@@ -1,8 +1,9 @@
 # Archistrate Workloads
 
-Agents, MCP servers, apps, services and workflows that run on
-[Archistrate Platform](https://github.com/archistrate/archistrate-platform). The platform repo owns the cluster:
-identity, data, messaging, observability and the agent runtimes. This repo owns what runs on it.
+Building blocks and runnable examples for
+[Archistrate Platform](https://github.com/archistrate/archistrate-platform): autonomous workloads, including AI agents,
+MCP servers, streaming apps and workflows. The platform repo owns the cluster: identity, data, messaging, observability
+and the agent runtimes. This repo owns what runs on it.
 
 > **Status:** skeleton (roadmap Step E.0). Only [`examples/`](examples/) has content. Building-block folders fill up
 > from Phase 2 onward, when the platform's tenant ApplicationSet starts discovering them.
@@ -60,5 +61,4 @@ CI runs the same checks through [.github/workflows/ci.yml](.github/workflows/ci.
 ## License
 
 [Apache License 2.0](LICENSE) ([ADR 0001](docs/adr/0001-license.md)). Contributions are accepted under the DCO; see
-[CONTRIBUTING.md](CONTRIBUTING.md). "Archistrate" is a trademark of Steven Englehardt; see the platform's
-[TRADEMARKS.md](https://github.com/archistrate/archistrate-platform/blob/main/TRADEMARKS.md).
+[CONTRIBUTING.md](CONTRIBUTING.md).
