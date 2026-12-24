@@ -1,0 +1,18 @@
+# Synced by Argo CD Application ex-03-per-user-tools (project `examples`) into the
+# platform-owned agent namespace ex-03-per-user-tools. The image is pinned by digest
+# (scripts/images/pin.sh examples/03-per-user-tools; docs/adr/0002-workload-images.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-03-per-user-tools
+labels:
+  - pairs:
+      examples.platform.archistrate.dev/name: 03-per-user-tools
+    includeTemplates: true
+resources:
+  - team-notes.yaml
+  - gateway.yaml
+  - runtime.yaml
+  - agent.yaml
+images:
+  - name: ghcr.io/archistrate/workloads/examples/03-per-user-tools/team-notes
+    digest: sha256:a4cb5731b8a25fd5806ab7063b06534e4d7a3f73485ef8c2c02fc53192a84671

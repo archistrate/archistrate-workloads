@@ -10,6 +10,9 @@
 #   ex_kagent_sessions <user> <password> list|delete [<ns>/<agent>]
 #                           the user's sessions (scripts/kagent/sessions-as.sh);
 #                           list prints "<id> <ns>/<agent> <state>" per session
+#   ex_kagent_token <user> <password>
+#                           the token kagent gets for this user (aud=kagent, realm
+#                           roles in `groups`), for calls that bypass the agent
 #   ex_kagent_unauthenticated <path>
 #                           HTTP status of a POST to the controller API without
 #                           a token (path e.g. /agents/<ns>/<agent> or /mcp)
@@ -35,6 +38,16 @@ ex_kagent_sessions() {
   local user="$1" password="$2"; shift 2
   AGENT_USER_PASSWORD="$password" "$(ex_platform_script scripts/kagent/sessions-as.sh)" "$user" "$@"
 }
+
+# In a subshell: the platform library sets globals and exits on errors.
+ex_kagent_token() (
+  script="$(ex_platform_script scripts/kagent/invoke-agent-as.sh)" || exit 1
+  # shellcheck disable=SC1091  # in the platform repo
+  source "$(dirname "$script")/lib-kagent-user.sh"
+  KAGENT_TMP="$(mktemp -d)"; trap 'rm -rf "$KAGENT_TMP"' EXIT
+  kagent_user_signin "$1" "$2"
+  printf '%s\n' "$KAGENT_TOKEN"
+)
 
 ex_kagent_unauthenticated() {
   local path="$1" port pid ready=0 code log

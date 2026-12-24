@@ -109,6 +109,8 @@ probe_pod() {
 
 probe_cleanup() {
   local atespace kind name objects
+  # --grace-period=1: the probe's shell ignores SIGTERM.
+  kubectl -n "$EX_NAMESPACE" delete pod "$PROBE_POD" --ignore-not-found --grace-period=1 >/dev/null || return 1
   for atespace in "$EX_NAMESPACE" "$PROBE_OTHER_ATESPACE"; do
     [[ "$atespace" == "$EX_NAMESPACE" ]] || _probe_atespace_exists || continue
     objects="$(_probe_objects "$atespace")" || return 1
