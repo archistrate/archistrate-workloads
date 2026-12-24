@@ -1,0 +1,149 @@
+# ---------------------------------------------------------------------------
+# approval-mcp behind the platform's agentgateway, for this example's actors only (the
+# pattern of 02-mcp-actor-jwt; platform AUTH.md §4.5):
+#
+#   /mcp/actors/ex-08-approvals -> approval-mcp:8080/mcp
+#   the route: a valid Substrate actor JWT (issuer, audience, signature) of an actor in
+#              atespace ex-08-approval-gate, and at most 20 calls a minute and 120 an
+#              hour (an MCP client needs a few calls to start), against a flood
+#   the tools: request_notice and nothing else
+#
+# agentgateway keeps the token: the server gets only the verified `sub`.
+# ---------------------------------------------------------------------------
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: approval-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  mcp:
+    targets:
+      - name: approvals
+        static:
+          host: approval-mcp.ex-08-approval-gate-workflows.svc.cluster.local
+          port: 8080
+          path: /mcp
+          protocol: StreamableHTTP
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: approval-mcp-tools
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  targetRefs:
+    - group: agentgateway.dev
+      kind: AgentgatewayBackend
+      name: approval-mcp
+  backend:
+    mcp:
+      authorization:
+        # One Allow rule denies everything it doesn't match. Never use Deny: an
+        # evaluation error would let the call through.
+        action: Allow
+        policy:
+          matchExpressions:
+            - "has(mcp.tool) && mcp.tool.name == 'request_notice'"
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: approval-mcp-actors
+  annotations:
+    # After its policy (wave 1), and deleted before it: with only the Gateway-wide
+    # keycloak-jwt, the route would admit every user of the realm.
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway
+      namespace: agentgateway
+      sectionName: http
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /mcp/actors/ex-08-approvals
+      timeouts:
+        request: 60s
+      backendRefs:
+        - group: agentgateway.dev
+          kind: AgentgatewayBackend
+          name: approval-mcp
+          weight: 1
+---
+# The key set of Substrate's actor-JWT issuer, over TLS verified with the
+# substrate-ca-bundle ConfigMap. trust-manager copies it into this namespace
+# because the platform labels the namespace substrate-trust-bundle=true.
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: substrate-idp
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  static:
+    host: idp.ate-system.svc.cluster.local
+    port: 443
+  policies:
+    tls:
+      sni: idp.ate-system.svc
+      verifySubjectAltNames:
+        - idp.ate-system.svc
+      caCertificateRefs:
+        - kind: ConfigMap
+          name: substrate-ca-bundle
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: approval-mcp-actors
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: approval-mcp-actors
+  traffic:
+    # Replaces (not merges with) the Gateway-wide keycloak-jwt for this route.
+    jwtAuthentication:
+      mode: Strict
+      providers:
+        - issuer: https://idp.ate-system.svc
+          # Must equal RemoteMCPServer spec.actorJwt.audiences (../agent/agent.yaml).
+          audiences:
+            - ex-08-approvals
+          validation:
+            requiredClaims: ["exp", "sub", "aud"]
+          jwks:
+            remote:
+              backendRef:
+                group: agentgateway.dev
+                kind: AgentgatewayBackend
+                name: substrate-idp
+              jwksPath: openid/v1/jwks
+              cacheDuration: 5m
+    authorization:
+      action: Allow
+      policy:
+        # sub = actor/<atespace>/<actor>. The trailing slash matters, and
+        # worker-for-actor/... tokens (same signing keys) don't match.
+        matchExpressions:
+          - "jwt.sub.startsWith('actor/ex-08-approval-gate/')"
+    # Per gateway replica, in memory.
+    rateLimit:
+      local:
+        - requests: 20
+          unit: Minutes
+        - requests: 120
+          unit: Hours
+    transformation:
+      request:
+        # `set` overwrites whatever the caller sent under this name.
+        set:
+          - name: x-caller-sub
+            value: jwt.sub

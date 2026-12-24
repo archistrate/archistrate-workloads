@@ -1,0 +1,112 @@
+# ---------------------------------------------------------------------------
+# publish-notice: tell the approvers, wait for one of them, then publish the notice.
+#
+# The caller sets the two parameters and nothing else; the platform's admission policy
+# (archistrate-platform, argo-workflows tier, manifests/approval-gates.yaml) enforces it
+# for every Workflow in this namespace.
+#
+# How the decision works:
+#   * Argo ends a suspend with a duration by RESUMING it. So the timeout can't be the
+#     only gate: the decision then takes valueFrom.default, `no-answer`, which isn't
+#     `approve`.
+#   * The UI's form offers `decision` with `reject` preselected. Its input and output
+#     must have the same name, and no other input may exist: the UI sends every
+#     input back as an output. The RESUME button above the graph sends no decision, so
+#     it never approves.
+#   * `when` only skips the publish step. The step checks the decision and the
+#     approver's verified name itself. The quotes matter: without them Argo reads
+#     no-answer as a subtraction, and the workflow ends with an error.
+# ---------------------------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: publish-notice
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  entrypoint: main
+  serviceAccountName: gate-notify
+  # Longer than the approval, so that a stuck step ends too.
+  activeDeadlineSeconds: 2700
+  # The record of a rejection. The same request can be made again after that.
+  ttlStrategy: {secondsAfterCompletion: 86400}
+  # The platform's defaults archive logs in a bucket this namespace has no grant for.
+  archiveLogs: false
+  # So teardown.sh and the leftover check find the workflows.
+  workflowMetadata:
+    labels:
+      examples.platform.archistrate.dev/name: 08-approval-gate
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  arguments:
+    parameters:
+      - name: title
+      - name: text
+  templates:
+    - name: main
+      steps:
+        # A notification that fails doesn't open or close the gate: without an answer
+        # the request ends as rejected.
+        - - {name: notify, template: notify, continueOn: {failed: true, error: true}}
+        - - {name: approval, template: approval}
+        - - name: publish
+            template: publish
+            when: "'{{steps.approval.outputs.parameters.decision}}' == 'approve'"
+
+    - name: notify
+      metadata: {labels: {app.kubernetes.io/name: gate-notify}}
+      serviceAccountName: gate-notify
+      archiveLocation: {archiveLogs: false}
+      retryStrategy: {limit: "3", retryPolicy: Always, backoff: {duration: 5s, factor: "2"}}
+      container:
+        image: ghcr.io/archistrate/workloads/examples/08-approval-gate/approval-gate
+        command: [/usr/local/bin/approval-gate, notify]
+        env:
+          - {name: GATE_NAMESPACE, value: ex-08-approval-gate-workflows}
+          - {name: GATE_WORKFLOW, value: "{{workflow.name}}"}
+          - {name: GATE_ARGO_UI, value: https://workflows.argo.kind.archistrate.dev/argo-workflows}
+          # Text only. Keep it equal to the duration of `approval`.
+          - {name: GATE_ANSWER_WITHIN, value: 30 minutes}
+          - name: GATE_NTFY_TOPIC_URL
+            value: http://ntfy.ex-08-approval-gate-workflows.svc.cluster.local:8080/approvals
+          - {name: GATE_NTFY_USER, valueFrom: {secretKeyRef: {name: ntfy-publisher, key: username}}}
+          - {name: GATE_NTFY_PASSWORD, valueFrom: {secretKeyRef: {name: ntfy-publisher, key: password}}}
+        resources: &small
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {cpu: 200m, memory: 64Mi}
+        securityContext: &locked
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+
+    - name: approval
+      suspend: {duration: 30m}
+      inputs:
+        parameters:
+          - name: decision
+            # What the form shows behind the question mark.
+            description: >-
+              An agent wrote this. Title: {{workflow.parameters.title}} | Text: {{workflow.parameters.text}}
+            default: reject
+            enum: [reject, approve]
+      outputs:
+        parameters:
+          - name: decision
+            valueFrom: {supplied: {}, default: no-answer}
+
+    # The gated action.
+    - name: publish
+      metadata: {labels: {app.kubernetes.io/name: gate-publish}}
+      serviceAccountName: gate-publish
+      archiveLocation: {archiveLogs: false}
+      container:
+        image: ghcr.io/archistrate/workloads/examples/08-approval-gate/approval-gate
+        command: [/usr/local/bin/approval-gate, publish]
+        env:
+          - {name: GATE_NAMESPACE, value: ex-08-approval-gate-workflows}
+          - {name: GATE_WORKFLOW, value: "{{workflow.name}}"}
+        resources: *small
+        securityContext: *locked

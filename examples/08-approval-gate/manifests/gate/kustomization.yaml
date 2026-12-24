@@ -1,0 +1,11 @@
+# The workflows' namespace. kagent doesn't watch it: in an agent namespace, kagent's
+# bundled tool server may do everything, so any agent that has its tools could approve.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-08-approval-gate-workflows
+resources:
+  - approval-mcp.yaml
+  - gateway.yaml
+  - network-policies.yaml
+  - ntfy.yaml
+  - workflow-template.yaml

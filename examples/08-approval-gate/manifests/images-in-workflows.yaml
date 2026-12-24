@@ -1,0 +1,4 @@
+# A Kustomize transformer configuration, not a Kubernetes object.
+images:
+  - kind: WorkflowTemplate
+    path: spec/templates/container/image

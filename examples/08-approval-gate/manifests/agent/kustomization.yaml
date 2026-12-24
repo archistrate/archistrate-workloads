@@ -1,0 +1,7 @@
+# The platform-owned agent namespace: the Agent and its runtime, nothing else.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-08-approval-gate
+resources:
+  - runtime.yaml
+  - agent.yaml

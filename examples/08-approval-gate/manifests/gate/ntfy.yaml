@@ -1,0 +1,117 @@
+# ---------------------------------------------------------------------------
+# ntfy: where the approvers read that a request waits. A small server of its own, so
+# nothing leaves the cluster (the public ntfy.sh would get every message, and anyone who
+# knows a topic's name can read it there). NetworkPolicy: only the notify step may reach
+# it, and it may reach nothing.
+#
+# Two users, created at start from Secrets that deploy.sh generates: `publisher` may only
+# write to the topic `approvals`, `reader` may only read it. Everyone else gets nothing.
+# Messages stay in memory for 12 hours, so a restart loses them. Nothing depends on them.
+#
+# Read them: kubectl -n ex-08-approval-gate-workflows port-forward svc/ntfy 8090:8080
+# ---------------------------------------------------------------------------
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ntfy
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ntfy
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+data:
+  server.yml: |
+    listen-http: ":8080"
+    auth-file: /var/lib/ntfy/user.db
+    auth-default-access: deny-all
+    enable-signup: false
+    enable-login: true
+    behind-proxy: false
+  users.sh: |
+    set -eu
+    # `ntfy user` needs the database, which only a first start of the server creates.
+    ntfy serve & server=$!
+    until wget -q -O /dev/null http://127.0.0.1:8080/v1/health; do sleep 1; done
+    kill "$server"; wait "$server" || true
+    NTFY_PASSWORD="$PUBLISHER_PASSWORD" ntfy user add --ignore-exists publisher
+    NTFY_PASSWORD="$READER_PASSWORD" ntfy user add --ignore-exists reader
+    ntfy access publisher approvals write-only
+    ntfy access reader approvals read-only
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ntfy
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  selector:
+    app.kubernetes.io/name: ntfy
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ntfy
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ntfy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ntfy
+        app.kubernetes.io/part-of: ex-08-approval-gate
+    spec:
+      serviceAccountName: ntfy
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: users
+          # v2.39.0 (amd64 + arm64)
+          image: docker.io/binwiederhier/ntfy@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
+          command: [sh, /etc/ntfy/users.sh]
+          env:
+            - {name: PUBLISHER_PASSWORD, valueFrom: {secretKeyRef: {name: ntfy-publisher, key: password}}}
+            - {name: READER_PASSWORD, valueFrom: {secretKeyRef: {name: ntfy-reader, key: password}}}
+          resources: &small
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 128Mi}
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts: &mounts
+            - {name: config, mountPath: /etc/ntfy, readOnly: true}
+            - {name: users, mountPath: /var/lib/ntfy}
+      containers:
+        - name: ntfy
+          image: docker.io/binwiederhier/ntfy@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
+          args: [serve]
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /v1/health, port: http}
+            periodSeconds: 5
+          resources: *small
+          securityContext: *locked
+          volumeMounts: *mounts
+      volumes:
+        - {name: config, configMap: {name: ntfy}}
+        - {name: users, emptyDir: {}}
