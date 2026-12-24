@@ -25,8 +25,6 @@ Out of scope:
 * The platform itself. Report those issues to
   [archistrate-platform](https://github.com/archistrate/archistrate-platform/security/advisories/new).
 * Vulnerabilities in upstream products (kagent, agentgateway, Argo CD, …). Report those upstream.
-* The kind-only `change-me-*` placeholders used by examples. A path by which one could reach `dev`/`prod` **is** in
-  scope.
 
 ## Secrets
 
