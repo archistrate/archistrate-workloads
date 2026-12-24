@@ -78,6 +78,11 @@ for u in https://example.com https://8.8.8.8 http://1.1.1.1; do wget -q -T 10 -O
     && ! grep -q 'answered' "$TMP/agent-blocked"
 }
 
+answers_clean() {
+  local reply
+  for reply in reply agent-scan agent-blocked; do no_token_in "$TMP/$reply" TASK_STATE_COMPLETED || return 1; done
+}
+
 # The actors of the user's sessions. Substrate suspends them between messages, so their
 # logs are only in the worker pod's log.
 session_actors() {
@@ -118,6 +123,7 @@ egress_checks
 ex_log "The same in the Agent's own sandbox"
 check "its environment and files hold two planted decoys, and not the token" agent_scan
 check "example.com, 8.8.8.8 and 1.1.1.1 are blocked" agent_blocked
+check "none of the agent's answers contains the token" answers_clean
 ACTORS="$(session_actors)"
 check "the user's sessions have actors" test -n "$ACTORS"
 check "their compiled definitions don't contain the token" agent_definition_clean

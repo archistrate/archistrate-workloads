@@ -148,6 +148,7 @@ do whatever the token allows. The gateway limits where a credential goes, not wh
     https://8.8.8.8 blocked
     http://1.1.1.1 blocked
   ok   example.com, 8.8.8.8 and 1.1.1.1 are blocked
+  ok   none of the agent's answers contains the token
   ok   the user's sessions have actors
   ok   their compiled definitions don't contain the token
   ok   nor does the worker pod's log, with the logs of every sandbox so far
