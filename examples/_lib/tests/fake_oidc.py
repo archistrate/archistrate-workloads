@@ -1,4 +1,4 @@
-"""A stand-in for Keycloak's device flow (RFC 8628), for oidc_test.sh.
+"""A stand-in for Keycloak's login form and device flow (RFC 8628), for oidc_test.sh.
 
 Prints its port. The sign-in needs both forms in order: login (user alice, password
 right), then consent. The client id picks the behavior: `pending` answers
@@ -27,7 +27,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path == "/device":
+        if path in ("/device", "/oauth2/start"):
             self.answer(200, f'<form id="login" action="{base}/login?a=1&amp;b=2" method="post">')
         elif path == "/consent" and "signed-in=yes" in self.headers.get("Cookie", ""):
             self.answer(200, '<form class="x" action="/realms/test/consent" method="POST">'
