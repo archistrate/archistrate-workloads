@@ -61,4 +61,5 @@ CI runs the same checks through [.github/workflows/ci.yml](.github/workflows/ci.
 ## License
 
 [Apache License 2.0](LICENSE) ([ADR 0001](docs/adr/0001-license.md)). Contributions are accepted under the DCO; see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md). "Archistrate" is a trademark of Steven Englehardt; see the platform's
+[TRADEMARKS.md](https://github.com/archistrate/archistrate-platform/blob/main/TRADEMARKS.md).
