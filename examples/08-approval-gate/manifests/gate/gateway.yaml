@@ -52,7 +52,9 @@ kind: HTTPRoute
 metadata:
   name: approval-mcp-actors
   annotations:
-    argocd.argoproj.io/sync-wave: "1"
+    # After its policy (wave 1), and deleted before it: with only the Gateway-wide
+    # keycloak-jwt, the route would admit every user of the realm.
+    argocd.argoproj.io/sync-wave: "2"
 spec:
   parentRefs:
     - group: gateway.networking.k8s.io
