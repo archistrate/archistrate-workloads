@@ -1,0 +1,11 @@
+# Images built from this example (docs/adr/0002-workload-images.md).
+# tag = inputs-<sha256 of the Git tree hashes of `inputs`>[:12]; the manifests pin
+# the digest (scripts/images/pin.sh examples/08-approval-gate).
+images:
+  - name: approval-gate
+    repository: ghcr.io/archistrate/workloads/examples/08-approval-gate/approval-gate
+    context: .
+    dockerfile: examples/08-approval-gate/Dockerfile
+    inputs:
+      - examples/08-approval-gate/gate
+      - examples/08-approval-gate/Dockerfile

@@ -1,0 +1,98 @@
+# Admin-applied by deploy.sh (pre-tenancy compromise): RBAC, which the examples AppProject
+# doesn't allow. The platform owns both namespaces, and grants the approvers their rights
+# itself (argo-workflows tier, manifests/approval-gates.yaml).
+#
+# What nobody here gets: update, patch or delete on workflows. Resuming one is an update.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: approval-mcp
+  namespace: ex-08-approval-gate-workflows
+  labels:
+    examples.platform.archistrate.dev/name: 08-approval-gate
+rules:
+  # `create` alone would allow any workflow, even one that says it is approved already.
+  # The platform's admission policy limits it to the fixed template with two parameters.
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["create", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: approval-mcp
+  namespace: ex-08-approval-gate-workflows
+  labels:
+    examples.platform.archistrate.dev/name: 08-approval-gate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: approval-mcp
+subjects:
+  - kind: ServiceAccount
+    name: approval-mcp
+    namespace: ex-08-approval-gate-workflows
+---
+# Every pod of a workflow reports its result to Argo this way.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gate-steps
+  namespace: ex-08-approval-gate-workflows
+  labels:
+    examples.platform.archistrate.dev/name: 08-approval-gate
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gate-steps
+  namespace: ex-08-approval-gate-workflows
+  labels:
+    examples.platform.archistrate.dev/name: 08-approval-gate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gate-steps
+subjects:
+  - kind: ServiceAccount
+    name: gate-notify
+    namespace: ex-08-approval-gate-workflows
+  - kind: ServiceAccount
+    name: gate-publish
+    namespace: ex-08-approval-gate-workflows
+---
+# The gated action: read the workflow's approval, create the notice.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gate-publish
+  namespace: ex-08-approval-gate-workflows
+  labels:
+    examples.platform.archistrate.dev/name: 08-approval-gate
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gate-publish
+  namespace: ex-08-approval-gate-workflows
+  labels:
+    examples.platform.archistrate.dev/name: 08-approval-gate
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gate-publish
+subjects:
+  - kind: ServiceAccount
+    name: gate-publish
+    namespace: ex-08-approval-gate-workflows

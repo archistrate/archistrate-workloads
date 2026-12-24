@@ -1,0 +1,57 @@
+# ---------------------------------------------------------------------------
+# notice-agent. It can ask for a notice and nothing else.
+#
+# Nothing here is a security boundary: the prompt and the tool list only tell the model
+# what to do. verify.sh calls the gateway from an actor that ignores both. The boundaries
+# are the sandbox's egress (this server's origin and the model), the route and tool policy
+# (../gate/gateway.yaml), the tool server's ServiceAccount, and the platform's admission
+# policy.
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: approvals
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  description: "Asks a person to approve a notice (approval-mcp) behind agentgateway: request_notice."
+  url: http://agentgateway.agentgateway.svc.cluster.local:8080/mcp/actors/ex-08-approvals
+  protocol: STREAMABLE_HTTP
+  timeout: 30s
+  actorJwt:
+    audiences: [ex-08-approvals]
+    expirationSeconds: 900
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: notice-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  harnessRef:
+    name: notice-agent
+  template:
+    inline:
+      description: >-
+        archistrate-workloads example 08-approval-gate: proposes a notice; a person
+        approves or rejects it, and a workflow publishes it.
+      modelConfig:
+        name: shared-openai
+        namespace: kagent
+      systemPrompt: |
+        You are notice-agent, an example agent of the Archistrate platform.
+        You help people publish short notices. You can't publish: request_notice asks a
+        person to decide.
+        Call request_notice once per notice, with a one-line title and a one-line text.
+        If the user gives both, use their exact words.
+        Then repeat the request's id and say where it stands. Never say that a notice is
+        published unless the tool says so. To find out later, call the tool again with
+        the same title and text.
+      tools:
+        - mcp:
+            server:
+              kind: RemoteMCPServer
+              name: approvals
+            tools:
+              - request_notice
