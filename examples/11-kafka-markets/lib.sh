@@ -26,7 +26,7 @@ ex_init "$(dirname "${BASH_SOURCE[0]}")"
 # <client>-oidc-client in `keycloak` (the CR's secretRef) and in Secret
 # kafka-client-<component> here (client-id, client-secret). deploy.sh generates
 # them; nothing is committed.
-COMPONENTS=(market-sim console-bff auditor lab lake-sink lab-consumer spark ch-sink)
+COMPONENTS=(market-sim console-bff auditor lab lake-sink lab-consumer spark ch-sink connect)
 client_id() { printf '%s-%s' "$EX_APP" "$1"; }
 kc_secret() { printf '%s-oidc-client' "$(client_id "$1")"; }
 ns_secret() { printf 'kafka-client-%s' "$1"; }
@@ -92,10 +92,144 @@ ch_credentials_apply() {
   done
 }
 
-# ch_schema <apply|drop|list> [secret]: run `ch-sink schema` once as a Job, as the user in
-# [secret] (★ clickhouse-owner). Its log goes to stdout; returns its exit code.
+# ---- Kafka Connect (K.7b, DESIGN §7.6), optional ---------------------------------
+# It writes to the same database, so it needs ClickHouse, and from the platform (P10):
+# Strimzi's operator watching this namespace, and the connector's ClickHouse user.
+# EX11_CONNECT: auto (★: on when both are there), 0 (off, saves a JVM of ~0.7 GiB) or
+# 1 (required).
+: "${EX11_CONNECT:=auto}"
+CONNECT_GRANT_SECRET="clickhouse-user-ex11-markets-connect"
+CONNECT_CREDENTIALS_FILE="$EX_DIR/clickhouse/connect-credentials.yaml"
+CONNECT_SECRET="clickhouse-connect"
+CONNECT_CLUSTER="ex11"
+CONNECT_POD="ex11-connect-0"
+CONNECTOR="trades"
+CONNECT_GROUP="ex11.connect.trades"
+
+connect_granted() {
+  kubectl -n "$CH_NAMESPACE" get secret "$CONNECT_GRANT_SECRET" >/dev/null 2>&1 \
+    && kubectl -n "$EX_NAMESPACE" get rolebinding strimzi-cluster-operator-watched >/dev/null 2>&1
+}
+
+# connect_wanted: deploy with Kafka Connect? Only asked when ClickHouse is on.
+connect_wanted() {
+  case "$EX11_CONNECT" in
+    0) return 1 ;;
+    1) connect_granted || ex_die "EX11_CONNECT=1, but the platform hasn't granted it (its step P10): Secret $CH_NAMESPACE/$CONNECT_GRANT_SECRET or the operator's RoleBinding strimzi-cluster-operator-watched in $EX_NAMESPACE is missing." ;;
+    auto) connect_granted ;;
+    *) ex_die "EX11_CONNECT must be auto, 0 or 1 (got '$EX11_CONNECT')." ;;
+  esac
+}
+
+# connect_credentials_apply: the connector's Secret, through ESO. After ch_credentials_apply, whose SecretStore it uses.
+connect_credentials_apply() {
+  local deadline=$((SECONDS + 120))
+  kubectl apply -f "$CONNECT_CREDENTIALS_FILE" >/dev/null || return 1
+  until kubectl -n "$EX_NAMESPACE" get secret "$CONNECT_SECRET" >/dev/null 2>&1; do
+    (( SECONDS < deadline )) || { printf '    Secret %s was not copied from %s\n' "$CONNECT_SECRET" "$CH_NAMESPACE" >&2; return 1; }
+    sleep 2
+  done
+}
+
+# connect_crash <seconds> <delay in ms>: kill -9 the worker's JVM while the exactly-once
+# connector is inside an INSERT: its state says "before" for as long as that one takes. The
+# watching happens in the worker's own pod, over one connection (a look every 4-8 ms), with the
+# console's user, which may SELECT. The kill follows the first sight after the delay: late
+# enough for the rows to be in the table, early enough for the state not to say "after". How
+# long "before" lasts depends on the machine (65-95 ms on an amd64 workstation, 10-35 ms on the
+# Mac), so connect_delay measures it.
+# Prints "<partition> <first> <last> <landed>" of the batch; landed: 1 = its rows are in the
+# table, 0 = the kill came first. Exit status 1: no INSERT in time, nothing was killed. 2: the
+# INSERT was over, a plain crash.
+# The pod is replaced after the kill: a container that crashes repeatedly waits longer and
+# longer (CrashLoopBackOff). The new pod answers what the crash left, before its JVM is up.
+# shellcheck disable=SC2016 # runs in the pod
+CONNECT_ASK='
+read -r user
+read -r password
+ask() { # <sql>
+  curl -sN --max-time 10 --cacert /mnt/platform-ca/ca.crt -H "X-ClickHouse-User: $user" -H "X-ClickHouse-Key: $password" \
+    "https://clickhouse.clickhouse.svc.cluster.local:8443/?database=ex11_markets" -d "$1 FORMAT TSV"
+}
+watch() { # <seconds>: a line per look, while a batch is in flight
+  timeout "$1" curl -sN --fail-early --cacert /mnt/platform-ca/ca.crt -H "X-ClickHouse-User: $user" -H "X-ClickHouse-Key: $password" \
+    "https://clickhouse.clickhouse.svc.cluster.local:8443/?database=ex11_markets&query_id=ex11-watch-$$-[1-1000000]" -d "$before FORMAT TSV"
+}
+before="SELECT toInt32(splitByChar(\$\$-\$\$, key)[-1]) AS p, minOffset, maxOffset FROM connect_state WHERE state = \$\$BEFORE_PROCESSING\$\$"
+'
+# shellcheck disable=SC2016 # runs in the pod
+CONNECT_WATCH="$CONNECT_ASK"'
+for p in /proc/[0-9]*; do
+  if [ "$(cat "$p/comm" 2>/dev/null)" = java ]; then jvm=$(basename "$p"); fi
+done
+watch "$1" | {
+  read -r batch || exit 1
+  sleep "$2"
+  echo "$batch"
+  kill -9 "$jvm"
+}'
+# From the first to the last sight of each of 8 batches; half of the median, in ms.
+# shellcheck disable=SC2016 # runs in the pod
+CONNECT_PACE="$CONNECT_ASK"'
+watch "$1" | {
+  batch="" n=0
+  while (( n <= 8 )) && read -r line; do
+    t="${EPOCHREALTIME/./}"
+    if [ "$line" != "$batch" ]; then
+      [ -z "$batch" ] || echo $((last - first))
+      batch="$line" first="$t" n=$((n + 1))
+    fi
+    last="$t"
+  done
+} | sort -n | awk "{ v[NR] = \$1 } END { if (NR < 4) exit 1; printf \"%d\\n\", v[int((NR + 1) / 2)] / 2000 }"'
+# shellcheck disable=SC2016 # runs in the pod
+CONNECT_LEFT="$CONNECT_ASK"'
+ask "$before" | grep -qx "$1.$2.$3" || { echo over; exit 0; }
+ask "SELECT toUInt8(count() > 0) FROM trades_connect WHERE kafka_partition = $1 AND kafka_offset = $3"'
+connect_exec() { # <script> <args...>: with the console's ClickHouse user on stdin
+  local script="$1"; shift
+  kubectl -n "$EX_NAMESPACE" get secret clickhouse-console -o json | jq -r '.data | .username, .password | @base64d' \
+    | kubectl -n "$EX_NAMESPACE" exec -i "$CONNECT_POD" -- bash -c "$script" crash "$@" 2>/dev/null
+}
+connect_crash() {
+  local hit left="" delay deadline
+  delay="$(printf '0.%03d' "$2")"
+  read -r -a hit <<<"$(connect_exec "$CONNECT_WATCH" "$1" "$delay")"
+  (( ${#hit[@]} == 3 )) || return 1
+  kubectl -n "$EX_NAMESPACE" delete pod "$CONNECT_POD" --grace-period=0 --force >/dev/null 2>&1 || true
+  deadline=$((SECONDS + 60))
+  until left="$(connect_exec "$CONNECT_LEFT" "${hit[@]}")" && [[ -n "$left" ]]; do
+    (( SECONDS < deadline )) || { printf '    no answer from the new %s\n' "$CONNECT_POD" >&2; return 1; }
+    sleep 0.5
+  done
+  [[ "$left" != over ]] || return 2
+  printf '%s %s\n' "${hit[*]}" "$left"
+}
+connect_back() { kubectl -n "$EX_NAMESPACE" wait "pod/$CONNECT_POD" --for=condition=Ready --timeout=240s >/dev/null; }
+# connect_delay <seconds>: the delay for connect_crash, from what the running connector does.
+connect_delay() { connect_exec "$CONNECT_PACE" "$1"; }
+# connect_crash_inside <seconds>: the same with a measured delay, and again, earlier, if the INSERT was over.
+connect_crash_inside() {
+  local try status delay
+  delay="$(connect_delay "$1")" && [[ -n "$delay" ]] || return 1
+  for try in 1 2 3 4 5; do
+    status=0
+    connect_crash "$1" "$delay" || status=$?
+    (( status == 2 )) || return "$status"
+    printf '    crash %s came after the INSERT (%s ms after its first sight)\n' "$try" "$delay" >&2
+    delay=$((delay * 2 / 3))
+    connect_back || return 1
+  done
+  return 1
+}
+
+# ch_schema <apply|apply-connect|drop|list|repair> [secret]: run `ch-sink schema` once as a Job, as the
+# user in [secret] (★ clickhouse-owner); apply-connect adds the tables of Kafka Connect. Its
+# log goes to stdout; returns its exit code.
 ch_schema() {
   local action="$1" secret="${2:-clickhouse-owner}" image job deadline phase="" code
+  local args="\"$action\""
+  [[ "$action" != apply-connect ]] || args='"apply", "--connect"'
   image="$(services_image)" || { echo "    the services image is not pinned" >&2; return 2; }
   job="ex11-clickhouse-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
   kubectl apply -f - >/dev/null <<EOF || return 2
@@ -119,7 +253,7 @@ spec:
       containers:
         - name: job
           image: $image
-          command: ["/usr/local/bin/ch-sink", "schema", "$action"]
+          command: ["/usr/local/bin/ch-sink", "schema", $args]
           env:
             - {name: EX11_CH_URL, value: "https://clickhouse.$CH_NAMESPACE.svc.cluster.local:8443"}
             - {name: EX11_CH_CA, value: /etc/archistrate/platform-ca/ca.crt}
@@ -147,10 +281,10 @@ EOF
   return "$code"
 }
 
-# ch_schema_apply: retried, because a new grant's Kafka collection reaches the servers within ~2 minutes.
+# ch_schema_apply <apply|apply-connect>: retried, because a new grant's Kafka collection reaches the servers within ~2 minutes.
 ch_schema_apply() {
-  local out deadline=$((SECONDS + 240))
-  until out="$(ch_schema apply)"; do
+  local out action="$1" deadline=$((SECONDS + 240))
+  until out="$(ch_schema "$action")"; do
     (( SECONDS < deadline )) || { printf '%s\n' "$out" >&2; return 1; }
     sleep 15
   done

@@ -1,4 +1,4 @@
-// ClickHouse (K.7a, DESIGN §7.6): the same trades through each ingestion path, one
+// ClickHouse (K.7a, K.7b, DESIGN §7.6): the same trades through each ingestion path, one
 // table per path. The BFF reads them with a user that may only SELECT. The counts
 // are compared with the auditor's for exactly the offsets the auditor has read and
 // the path's group has committed, so a difference is a finding and not a delay.
@@ -69,6 +69,42 @@ const STATES = {
   expired: <Badge kind="warn">expired</Badge>,
 };
 
+function Connect({ view }: { view: ClickHouseView }) {
+  if (view.connect === null) return null;
+  const { connectors, error } = view.connect;
+  return (
+    <section>
+      <h2>Kafka Connect</h2>
+      {error !== null && <p className="error">{error}</p>}
+      {error === null && connectors.length === 0 && <p className="muted small">No connector yet.</p>}
+      {connectors.map((c) => {
+        const failed = c.error ?? c.tasks.find((t) => t.error !== null)?.error ?? null;
+        return (
+          <p key={c.name} className="small">
+            Connector <span className="mono">{c.name}</span>{" "}
+            <Badge kind={c.state === "RUNNING" ? "ok" : c.state === null ? "info" : "warn"}>{c.state ?? "starting"}</Badge>{" "}
+            {c.tasks.map((t) => (
+              <span key={t.id}>
+                task {t.id} <Badge kind={t.state === "RUNNING" ? "ok" : "bad"}>{t.state}</Badge>{" "}
+              </span>
+            ))}
+            {c.exactly_once ? "exactly once" : "at least once"}
+            {c.restarts > 0 && `, restarted ${num(c.restarts)} times by the operator`}.
+            {failed !== null && <span className="error"> {failed}</span>}
+          </p>
+        );
+      })}
+      <p className="muted small">
+        What it couldn't use, or gave up on, is in the topic{" "}
+        <a className="mono" href={href("topics", "ex11.connect.dlq")}>
+          ex11.connect.dlq
+        </a>
+        . It gives up on whole batches, so records there may be missing in its table.
+      </p>
+    </section>
+  );
+}
+
 function Reconcile() {
   const state = useApi<ClickHouseReconcile>("/clickhouse/reconcile", 15000);
   return (
@@ -93,6 +129,8 @@ function Reconcile() {
                     : `Everything the auditor had read at ${p.as_of} (${num(p.age_s)} s ago): ${num(p.duplicates)} duplicates, ${num(p.missing)} missing.`}
                   {p.state === "expired" &&
                     " The table keeps a day and the auditor's view is older: reset the view in the Lab to compare again."}
+                  {(p.invalid ?? 0) > 0 &&
+                    ` Another ${num(p.invalid)} rows are no trades: this path has no place to check a record.`}
                   {p.auditor_clean === false && " The auditor finds loss or duplicates in the topic itself."}
                 </p>
                 {p.partitions.length > 0 && (
@@ -182,10 +220,11 @@ export function ClickHouse() {
     <>
       <h1>ClickHouse</h1>
       <p className="muted small">
-        The trades topic arrives in two tables of database <span className="mono">{state.data?.database ?? "…"}</span>:
-        ClickHouse's own Kafka engine writes one, and the example's consumer <a href={href("lab")}>ch-sink</a> the other.
-        ch-sink is delivered at least once and names each batch, so ClickHouse drops a repeated one. The Kafka engine has no
-        such name: after a crash it can write a block twice.
+        The trades topic arrives in database <span className="mono">{state.data?.database ?? "…"}</span> once per ingestion
+        path, each in its own table. ClickHouse's own Kafka engine needs no other service, but after a crash it can write a
+        block twice. The example's consumer <a href={href("lab")}>ch-sink</a> names each batch, so ClickHouse drops a repeated
+        one.
+        {state.data?.connect && " Kafka Connect is configuration only: its sink keeps its own offsets in ClickHouse Keeper."}
       </p>
       <Status state={state}>
         {(view) => (
@@ -197,6 +236,7 @@ export function ClickHouse() {
                 <span className="mono">trades_kafka_errors</span>), the last at {view.errors.last_at}: {view.errors.last_error}
               </p>
             )}
+            <Connect view={view} />
             <Bars view={view} />
           </>
         )}

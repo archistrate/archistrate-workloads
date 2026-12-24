@@ -7,6 +7,7 @@
 # stream's SparkApplication (the Lab's Start and Stop, D55) and finds its driver
 # pod, whose progress endpoint it reads. K.5b: the reconcile runs' too. RBAC stays out of the `examples` project,
 # so this Role is admin-applied too.
+# K.7b: it reads the KafkaConnectors there, for their state on the ClickHouse page.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -48,6 +49,9 @@ rules:
     verbs: ["create", "get", "list", "watch", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["kafka.strimzi.io"]
+    resources: ["kafkaconnectors"]
     verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

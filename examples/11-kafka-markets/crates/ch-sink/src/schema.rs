@@ -1,5 +1,6 @@
-//! The example's tables and views (`sql/schema.sql`), created and dropped as the
-//! owner of the database: `ch-sink schema apply|drop|list`.
+//! The example's tables and views (`sql/schema.sql`, and `sql/connect.sql` for Kafka
+//! Connect), created and dropped as the owner of the database:
+//! `ch-sink schema apply [--connect]|drop|list|repair`.
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
@@ -8,10 +9,11 @@ use clickhouse::Client;
 use crate::client;
 
 const SCHEMA: &str = include_str!("../sql/schema.sql");
+const CONNECT: &str = include_str!("../sql/connect.sql");
 const COLLECTION: &str = "${KAFKA_COLLECTION}";
 
 /// The views that read the queue go first, which ends the consumption.
-const DROP_ORDER: [&str; 9] = [
+const DROP_ORDER: [&str; 12] = [
     "trades_queue_mv",
     "trades_queue_errors_mv",
     "trades_queue",
@@ -21,6 +23,9 @@ const DROP_ORDER: [&str; 9] = [
     "trades_kafka_errors",
     "trades_kafka_engine",
     "trades_consumer",
+    "trades_connect",
+    "trades_connect_at_least_once",
+    "connect_state",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -31,7 +36,14 @@ pub enum Action {
     Drop,
     /// Print the database's tables and views (`table <name>`).
     List,
+    /// After experiment A3: remove the repeated rows, and empty its control table. The bars
+    /// keep what a repeated block of the Kafka engine added to them.
+    Repair,
 }
+
+/// One table per ingestion path, for `Repair`.
+const PATHS: [&str; 3] = ["trades_kafka_engine", "trades_connect", "trades_consumer"];
+const CONTROL: &str = "trades_connect_at_least_once";
 
 /// The statements without comment lines.
 fn statements(sql: &str) -> Vec<String> {
@@ -69,7 +81,8 @@ async fn tables(ch: &Client) -> Result<Vec<String>> {
         .await?)
 }
 
-pub async fn run(action: Action) -> Result<()> {
+/// `connect`: with the tables of the Kafka Connect path (`Apply` only).
+pub async fn run(action: Action, connect: bool) -> Result<()> {
     let ch = client::from_env()?;
     match action {
         Action::Apply => {
@@ -78,7 +91,11 @@ pub async fn run(action: Action) -> Result<()> {
             if !identifier(&collection) {
                 bail!("EX11_CH_KAFKA_COLLECTION is not an identifier");
             }
-            for s in statements(SCHEMA) {
+            let mut all = statements(SCHEMA);
+            if connect {
+                all.extend(statements(CONNECT));
+            }
+            for s in all {
                 let name = created(&s);
                 ch.query_raw(&s.replace(COLLECTION, &collection))
                     .execute()
@@ -103,6 +120,27 @@ pub async fn run(action: Action) -> Result<()> {
             }
             println!("dropped: the database is empty");
         }
+        Action::Repair => {
+            let have = tables(&ch).await?;
+            let exists = |t: &str| have.iter().any(|h| h == t);
+            for t in PATHS.into_iter().filter(|t| exists(t)) {
+                // The first row of an offset stays. The partition key is part of the list by rule.
+                ch.query_raw(&format!(
+                    "OPTIMIZE TABLE {t} FINAL DEDUPLICATE BY kafka_partition, kafka_offset, kafka_timestamp"
+                ))
+                .execute()
+                .await
+                .with_context(|| format!("removing repeated rows from {t}"))?;
+                println!("table {t}: no repeated rows");
+            }
+            if exists(CONTROL) {
+                ch.query_raw(&format!("TRUNCATE TABLE {CONTROL} SYNC"))
+                    .execute()
+                    .await
+                    .with_context(|| format!("emptying {CONTROL}"))?;
+                println!("table {CONTROL}: empty");
+            }
+        }
         Action::List => tables(&ch)
             .await?
             .iter()
@@ -120,8 +158,13 @@ mod tests {
     fn every_created_object_is_dropped_and_consumption_starts_last() {
         let all = statements(SCHEMA);
         let names: Vec<&str> = all.iter().map(|s| created(s)).collect();
+        let connect = statements(CONNECT);
         assert_eq!(
-            names.iter().copied().collect::<BTreeSet<_>>(),
+            names
+                .iter()
+                .copied()
+                .chain(connect.iter().map(|s| created(s)))
+                .collect::<BTreeSet<_>>(),
             DROP_ORDER.into_iter().collect::<BTreeSet<_>>()
         );
         for s in &all {

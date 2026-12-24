@@ -68,18 +68,25 @@ watermark (`numRowsDroppedByWatermark`), shown bar by bar.
 trades arrive through two paths, one table each: ClickHouse's own **Kafka engine**, and **`ch-sink`**, the example's
 consumer on lake-sink's framework. ch-sink names each batch with a deduplication token, so a replay after a crash adds no
 row. A materialized view turns the Kafka engine's rows into 1-minute bars as they arrive. The console's **ClickHouse**
-page compares both tables with the auditor, offset by offset. Without ClickHouse the rest deploys as before.
+page compares the tables with the auditor, offset by offset. Without ClickHouse the rest deploys as before.
+
+**What it adds (K.7b, optional):** a third path without any code of our own: **Kafka Connect** with ClickHouse's sink
+connector. Strimzi's operator runs it in this namespace ([manifests/connect](manifests/connect)). The connector keeps its
+own offsets in ClickHouse Keeper and claims to deliver exactly once. Experiment **A3** crashes every path with work in
+flight and counts: the claim holds while records keep coming, and fails when the topic goes quiet
+([DESIGN §7.6](DESIGN.md#76-ch-sink-our-own-consumer-into-clickhouse-rust-k7)).
 
 It is the first step of the Kafka lab of platform plan Phase K. [DESIGN.md](DESIGN.md) holds the whole design: the
 console (K.2–K.3b), the lake sink and auditor (K.4a) and lab consumers (K.4b), Spark (K.5a bars, K.5b reconciliation), the
-experiments (K.6) and ClickHouse (K.7a; `KafkaConnect` and experiment A3 follow in K.7b).
+experiments (K.6) and ClickHouse (K.7a; Kafka Connect and experiment A3 in K.7b).
 
 | Layer | Where |
 |---|---|
 | Kafka OAUTHBEARER (OIDC client credentials) on the `internal` listener; principal = the token's `azp` | platform `infrastructure/AUTH.md` §4.1, §4.7; workloads [ADR 0003](../../docs/adr/0003-kafka-clients-and-event-contracts.md) |
 | ACL-only `KafkaUser`s, literal or prefixed on `ex11.` | [prereq/kafka-users.yaml](prereq/kafka-users.yaml) |
-| Data-plane grants for the namespace (listener peer, CA reader, RustFS, Polaris, Spark, ClickHouse) | platform ADR 0010 |
+| Data-plane grants for the namespace (listener peer, CA reader, Kafka Connect, RustFS, Polaris, Spark, ClickHouse) | platform ADR 0010 |
 | ClickHouse tables, views and the Kafka engine (K.7a) | [crates/ch-sink/sql/schema.sql](crates/ch-sink/sql/schema.sql) |
+| Kafka Connect: the worker, the connector, its tables (K.7b) | [manifests/connect](manifests/connect), [crates/ch-sink/sql/connect.sql](crates/ch-sink/sql/connect.sql), platform `platforms/strimzi-kafka/README.md` |
 | Iceberg: one namespace, a Polaris principal per identity (realm role `polaris-ex-11-kafka-markets-*`) | [../_lib/polaris.sh](../_lib/polaris.sh), DESIGN §4.3 |
 | Images: native amd64/arm64, `inputs-<hash>` tags, digest pins | workloads [ADR 0002](../../docs/adr/0002-workload-images.md) |
 
@@ -292,6 +299,9 @@ the append-only audit topic, empty groups only), and the role.
 * **Against the auditor:** per partition the expected and actual rows, duplicates and missing ones, for the offsets both
   have seen. `equal`; `different` (a finding); `waiting` (the path hasn't committed that far yet); or `expired` (the
   auditor's view is older than the table's one day: reset it in the Lab).
+* **Kafka Connect** (K.7b): the state of the connector and its task, with the first line of a failure. The operator
+  refreshes it every 2 minutes. What the sink couldn't use or gave up on is in topic `ex11.connect.dlq`. This path can't
+  check a record, so well-formed JSON that is no trade becomes a row; those are counted apart.
 
 **Lake** page (K.4a, every signed-in user; read with the console's own read-only web identity, RustFS policy
 `kafka-console *:ro`):
@@ -339,7 +349,7 @@ examples/11-kafka-markets/verify.sh
 examples/11-kafka-markets/teardown.sh
 ```
 
-`deploy.sh` generates the eight Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
+`deploy.sh` generates the nine Kafka identities' secrets (in `keycloak` and here), applies `prereq/` (Argo CD's Role,
 the `KafkaTopic`s, `KafkaUser`s and `KeycloakOIDCClient`s), creates the Iceberg namespace `lakehouse.ex11_markets`
 with its Polaris roles and principals (and the realm roles that map to them), the RustFS bucket and per-ServiceAccount policies,
 writes the first control record (`EX11_UNIVERSE`, `EX11_SPEED`, `EX11_RATE`, `EX11_SEED`), then lets Argo CD sync
@@ -350,6 +360,12 @@ console's read Role in `kafka`, and creates the three throwaway users. Re-runnin
 copies the credentials, creates the tables and adds the Component [manifests/clickhouse](manifests/clickhouse) to the
 Application. `EX11_CLICKHOUSE=0` deploys without it, `EX11_CLICKHOUSE=1` fails if it is missing. The tables are created
 only if they don't exist: after a change of `schema.sql`, tear down first.
+
+**Kafka Connect** is detected too, when ClickHouse is on: it needs the connector's ClickHouse user and Strimzi's operator
+watching this namespace (platform step P10). `EX11_CONNECT=0` deploys without it, which saves a JVM of about 0.7 GiB;
+`EX11_CONNECT=1` fails if the platform hasn't granted it. To change the connector, edit
+[connector-trades.yaml](manifests/connect/connector-trades.yaml) and let Argo CD sync: the operator reverts what you change
+through Connect's REST API.
 
 Change the spec without the console (the Lab area does the same), as the console's identity:
 
@@ -389,6 +405,7 @@ Production takeaway), the lag samples as `.csv` and the evidence as `.json` (DES
 ```bash
 examples/11-kafka-markets/experiments/run-all.sh groups     # a theme: groups delivery replay backpressure state admin
 examples/11-kafka-markets/experiments/run-all.sh B2 S4      # or single experiments
+examples/11-kafka-markets/experiments/run-all.sh pipelines  # A3: needs ClickHouse and Kafka Connect
 examples/11-kafka-markets/experiments/D6.sh --help
 ```
 
@@ -403,6 +420,10 @@ cordon nodes, exec into brokers and (O2) switch Cruise Control with the platform
 EX11_DISRUPTIVE=1 examples/11-kafka-markets/experiments/run-all.sh brokers    # ends with a check of the cluster
 examples/11-kafka-markets/experiments/restore-brokers.sh --check              # that check at any time; without --check it repairs
 ```
+
+**A3 crashes the ingestion paths** (K.7b). Its default run stays inside the example. With `EX11_DISRUPTIVE=1` it also cuts
+one shared ClickHouse server off from the brokers for a minute, which stops every application's Kafka tables on that
+server; ClickHouse itself isn't restarted. At the end it removes the rows it made appear twice.
 
 **G6, stop one of two consumers** (DESIGN §11.1): 100,000 events into a fresh 6-partition scratch topic,
 `lab-consumer-0` and `-1` in a fresh group (cooperative-sticky, auto-commit 5 s, 2 ms per record), the variant on
@@ -528,17 +549,21 @@ consumers panel.
   ok   admin: an auditor view reset rebuilds from the start of the simulated day, still clean
   ok   admin: lake-sink and the auditor reset to the Git defaults (the sink's needs the confirmation)
   ok   every Lab change of lake-sink and the auditor is in ex11.lab.audit.v1 (ok, denied, error)
-==> ClickHouse (K.7a): two ingestion paths, one table each
+==> ClickHouse (K.7a, K.7b): two ingestion paths, or three with Kafka Connect, one table each
   ok   ch-sink-0 is ready and tracked by ex-11-kafka-markets
-  ok   the 9 tables and views exist in ClickHouse database ex11_markets
+  ok   the 12 tables and views exist in ClickHouse database ex11_markets
   ok   the console's ClickHouse user can't create a table (ACCESS_DENIED)
   ok   viewer: the Kafka engine's group clickhouse.ex11_markets has a member per replica and 6 partitions
-  ok   viewer: both replicas have both paths' rows within 30 s of being produced, and the bars hold
+  ok   KafkaConnect ex11 and its connector trades are Ready and tracked by ex-11-kafka-markets
+  ok   viewer: the connector and its task are RUNNING, exactly once
+  ok   Kafka Connect can't write the trades topic (TOPIC_AUTHORIZATION_FAILED)
+  ok   viewer: both replicas have every path's rows within 30 s of being produced, and the bars hold
   ok   viewer: each path's table has exactly the auditor's records (no duplicate, nothing missing)
   ok   ch-sink killed with open batches (kill -9): the replay inserts nothing twice
+  ok   Kafka Connect killed inside an INSERT (kill -9): the replay inserts nothing twice
   ok   viewer: pausing ch-sink is refused (403)
   ok   admin: pausing ch-sink freezes its table only; the Kafka engine goes on
-  ok   admin: ch-sink reset to the Git defaults drains its lag, and both tables are equal again
+  ok   admin: ch-sink reset to the Git defaults drains its lag, and every table is equal again
   ok   after all of it the lake is still clean
   ok   after all of it the auditor is still clean
 ==> Console (K.4b): the lab consumers, runs, the timeline and G6
@@ -630,6 +655,7 @@ kind host (HTTP 000) are retried.
 | lake-sink | `ex-11-kafka-markets-lake-sink` | `lake-sink` (group `ex11.lake-sink`, static membership; writes the DLQs); S3 by web identity as ServiceAccount `lake-sink` (RustFS policy `raw/` read-write) |
 | lab-consumer | `ex-11-kafka-markets-lab-consumer` | the 8 lab consumers: groups `ex11.lab-consumer.<name>` (control reader `ex11.lab-consumer.reader`), reading `ex11.markets.*` and `ex11.scratch.*`, writing `<topic>.out` (scratch) in transactions `ex11.lab-consumer.<instance>`; reads its own status on the state topic |
 | ch-sink | `ex-11-kafka-markets-ch-sink` | `ch-sink` (group `ex11.ch-sink`, static membership; reads trades only). ClickHouse user `ex11_markets_ch_sink`: `INSERT` into `trades_consumer` |
+| Kafka Connect | `ex-11-kafka-markets-connect` | the worker (group `ex11.connect`, topics `ex11.connect.*`) and its sink (group `ex11.connect.trades`; reads trades, writes `ex11.connect.dlq`): OAuth-over-PLAIN. ClickHouse user `ex11_markets_connect`: `INSERT` into its tables, `SELECT` and `INSERT` on `connect_state` |
 | ex11-lab | `ex-11-kafka-markets-lab` | verification reads; the verification groups `ex11.lab.verify.*` (`ex11-lab consume`) |
 | spark | `ex-11-kafka-markets-spark` | the Spark bars stream: OAuth-over-PLAIN (the broker exchanges the client id and secret), reads trades and quotes (`groupIdPrefix` `ex11.spark`, offsets in the checkpoint), writes `ex11.markets.bars.1m.v1`; Polaris principal `service-account-ex-11-kafka-markets-spark` (writer on `lakehouse.ex11_markets`); S3 by web identity as ServiceAccount `spark` (RustFS policy: `checkpoints/` and `reports/` read-write, `raw/` read-only) |
 
@@ -646,8 +672,9 @@ never join or commit, so no group is left behind.
 
 ## Images
 
-[images.yaml](images.yaml) declares two images and their input paths: `services` (`market-sim`, `ex11-lab`, `lake-sink`, `market-auditor`, `lab-consumer`, `ch-sink`) and
-`kafka-console` (the BFF + the built SPA; UI-only changes retag only this one). A branch push builds them natively for
+[images.yaml](images.yaml) declares three images and their input paths: `services` (`market-sim`, `ex11-lab`, `lake-sink`, `market-auditor`, `lab-consumer`, `ch-sink`) and
+`kafka-console` (the BFF + the built SPA; UI-only changes retag only this one), and `connect` (Strimzi's Kafka image with
+ClickHouse's sink connector, [connect.Dockerfile](connect.Dockerfile)). A branch push builds them natively for
 amd64 and arm64 (`.github/workflows/images.yml`) under `inputs-<hash>`, reusing the cached dependency layers
 (cargo-chef, `npm ci`; ADR 0002 decision 9: about 2 minutes per architecture once warm); then pin them:
 
@@ -657,7 +684,9 @@ scripts/images/pin.sh examples/11-kafka-markets    # writes the digest into mani
 
 CI (`images` job) fails until the pins match the inputs. Each image carries the notices of what it links or bundles
 under `/usr/share/doc/ex11-services/` and `/usr/share/doc/ex11-kafka-console/` (Rust crates, the C libraries, and
-the npm packages in the SPA bundle, gated by `console/scripts/licenses.mjs`).
+the npm packages in the SPA bundle, gated by `console/scripts/licenses.mjs`). The connector's jar bundles 24 libraries:
+[connect/java-libraries.tsv](connect/java-libraries.tsv) lists each with its license, and the image build fails if the jar
+contains one that isn't listed. Keep the `connect` base image at the Kafka version of the platform's Strimzi.
 
 ## kind ↔ EKS
 
