@@ -38,6 +38,8 @@ jobs:
         run: pipx install "yamllint==${YAMLLINT_VERSION}"
       - name: shellcheck + yamllint
         run: scripts/lint.sh
+      - name: Shell tests
+        run: scripts/test.sh
 
   render:
     runs-on: ubuntu-latest
