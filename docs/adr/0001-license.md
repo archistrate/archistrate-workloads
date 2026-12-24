@@ -18,7 +18,8 @@ or a source-available license (BSL, ELv2, FSL).
 ## Decision
 * **Apache-2.0** for all code, configuration and docs in this repository. Copyright: Steven Englehardt.
 * **Contributions: DCO** (`Signed-off-by:`), inbound = outbound Apache-2.0. No CLA.
-* Same trademark policy as the platform: its `TRADEMARKS.md` covers "Archistrate" here too.
+* Same trademark policy as the platform: its `TRADEMARKS.md` covered "Archistrate" here too.
+  Withdrawn on 2026-12-24 with the platform's policy (its ADR 0007); it may return in a later PR.
 
 ## Consequences
 * Anyone may run, modify and sell services built on this code, the same as for the platform. Examples and templates
