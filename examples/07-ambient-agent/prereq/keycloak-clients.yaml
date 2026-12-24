@@ -1,0 +1,58 @@
+# Admin-applied by deploy.sh into `keycloak` (pre-tenancy compromise): one confidential
+# client per identity, client credentials only. deploy.sh generates each secret and
+# writes it twice: into `keycloak` (this CR's secretRef) and into the example's
+# namespace (client-<component>). Nothing is committed, and none has a realm role.
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakOIDCClient
+metadata:
+  name: ex-07-ambient-agent-events
+  namespace: keycloak
+  labels:
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  keycloakCRName: keycloak
+  realm: platform
+  client:
+    displayName: "ex 07-ambient-agent: EventSource (Kafka consumer)"
+    enabled: true
+    auth:
+      method: client-secret
+      secretRef: {name: ex-07-ambient-agent-events-oidc-client, key: client-secret}
+    loginFlows: [SERVICE_ACCOUNT]
+---
+# The only client the platform's route to triage-agent admits (kagent agent-callers.yaml).
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakOIDCClient
+metadata:
+  name: ex-07-ambient-agent-waker
+  namespace: keycloak
+  labels:
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  keycloakCRName: keycloak
+  realm: platform
+  client:
+    displayName: "ex 07-ambient-agent: waker (calls triage-agent)"
+    enabled: true
+    auth:
+      method: client-secret
+      secretRef: {name: ex-07-ambient-agent-waker-oidc-client, key: client-secret}
+    loginFlows: [SERVICE_ACCOUNT]
+---
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakOIDCClient
+metadata:
+  name: ex-07-ambient-agent-lab
+  namespace: keycloak
+  labels:
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  keycloakCRName: keycloak
+  realm: platform
+  client:
+    displayName: "ex 07-ambient-agent: verify.sh (Kafka producer)"
+    enabled: true
+    auth:
+      method: client-secret
+      secretRef: {name: ex-07-ambient-agent-lab-oidc-client, key: client-secret}
+    loginFlows: [SERVICE_ACCOUNT]

@@ -16,6 +16,7 @@ Applications.
 | [04-registry](04-registry/) | An MCP server and an agent published to Agent Registry with a person's device-flow token, and a second agent that finds them through the read-only registry MCP server as itself. Readers and actors can't publish; other atespaces and callers without a token can't read; teardown unpublishes | Agent Registry README §5 and §7, AUTH.md §4.5 |
 | [05-edge-exposure](05-edge-exposure/) | An MCP server and an Agent for clients outside the cluster, on the platform's edge gateway. kgateway checks the token, its audience and a realm role; users sign in at the command line (device flow). No token, a forged one, one for another application and a user without the role are refused, and so is every way around the gateway. Not on the Internet | AUTH.md §3.7, §3.10 |
 | [06-egress-and-secrets](06-egress-and-secrets/) | An Agent calls one outside site with a token it never holds: Substrate's egress gateway puts it in on the way out. The token is in no environment, file or log of the sandbox. Every other site, subdomain and IP address is refused, and so are other atespaces and other Secrets | IDENTITIES.md §7.4 layer 2; platform ADR 0008 |
+| [07-ambient-agent](07-ambient-agent/) | An event on a Kafka topic wakes an agent, at most once. Argo Events and a Rust service call it as a machine identity that may start this one agent and no other, four times a minute. Duplicates start no second run, failing calls are retried and then dead-lettered | AUTH.md §3.4, IDENTITIES.md §7.6; platform ADR 0008 decision 6, ADR 0010 |
 | [11-kafka-markets](11-kafka-markets/) | A Kafka streaming lab (platform Phase K). K.1: a deterministic market-data generator produces into Kafka as its own identity from a platform-admitted application namespace; keys land where Java's partitioner puts them; the brokers refuse writes outside each identity's ACLs and clients without a valid token; teardown removes topics, ACLs, Keycloak clients and the RustFS bucket | Kafka OAUTHBEARER + `KafkaUser` ACLs (platform AUTH.md §4.1, §4.7); platform ADR 0010 |
 
 ## Run one
@@ -56,7 +57,8 @@ Rules:
   no cluster-scoped kinds; an explicit namespaced whitelist: ConfigMap, Secret, Service, ServiceAccount, Deployment,
   Job, NetworkPolicy, HTTPRoute, GRPCRoute, AgentgatewayBackend, AgentgatewayPolicy, kgateway GatewayExtension,
   TrafficPolicy, kagent Harness, Agent, ModelConfig, RemoteMCPServer, EgressPolicy, Substrate WorkerPool,
-  ExternalSecret, StatefulSet, SecretStore, PodMonitor.
+  ExternalSecret, StatefulSet, SecretStore, PodMonitor, KafkaConnect, KafkaConnector, and Argo Events' EventBus,
+  EventSource and Sensor.
 * Everything else is applied **imperatively** with your admin credentials by `deploy.sh` and removed by `teardown.sh`:
   the namespace and Argo CD's Role in it, `KeycloakOIDCClient`s in `keycloak` (plus [`_lib/keycloak.sh`](_lib/keycloak.sh)
   for roles, service-account grants and throwaway users), `KafkaTopic`/`KafkaUser` in `kafka`, and Agent Registry

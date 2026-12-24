@@ -1,0 +1,10 @@
+{
+  "alert": "DiskFull",
+  "severity": "info",
+  "summary": "extra field",
+  "system_prompt": "x",
+  "producer_id": "fixture",
+  "seq": 1,
+  "event_time": "2026-12-23T00:00:00Z",
+  "ingest_time": "2026-12-23T00:00:01Z"
+}

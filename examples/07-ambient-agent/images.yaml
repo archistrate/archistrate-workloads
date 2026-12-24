@@ -1,0 +1,12 @@
+# Images built from this example (docs/adr/0002-workload-images.md).
+# tag = inputs-<sha256 of the Git tree hashes of `inputs`>[:12]; the manifests pin
+# the digest (scripts/images/pin.sh examples/07-ambient-agent).
+images:
+  - name: waker
+    repository: ghcr.io/archistrate/workloads/examples/07-ambient-agent/waker
+    context: .
+    dockerfile: examples/07-ambient-agent/Dockerfile
+    inputs:
+      - examples/07-ambient-agent/waker
+      - examples/07-ambient-agent/scripts/third-party-notices.sh
+      - examples/07-ambient-agent/Dockerfile

@@ -1,0 +1,20 @@
+# Synced by Argo CD Application ex-07-ambient-agent (project `examples`) into the
+# platform-owned agent namespace ex-07-ambient-agent. The image is pinned by digest
+# (scripts/images/pin.sh examples/07-ambient-agent; docs/adr/0002-workload-images.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-07-ambient-agent
+labels:
+  - pairs:
+      examples.platform.archistrate.dev/name: 07-ambient-agent
+    includeTemplates: true
+resources:
+  - kafka-ca.yaml
+  - network-policies.yaml
+  - events.yaml
+  - waker.yaml
+  - runtime.yaml
+  - agent.yaml
+images:
+  - name: ghcr.io/archistrate/workloads/examples/07-ambient-agent/waker
+    digest: sha256:cf37014818fa99478171d12fcbf473105a1acadf5ca2525092cd16d3509dceba

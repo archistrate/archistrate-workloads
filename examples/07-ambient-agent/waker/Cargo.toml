@@ -1,0 +1,38 @@
+# 07-ambient-agent's waker. Its own workspace, like 02-mcp-actor-jwt's server: the
+# root Cargo.toml and Cargo.lock are image inputs of 11-kafka-markets, so a member
+# there would rebuild that example's images (docs/adr/0002, decision 10).
+[workspace]
+
+[package]
+name = "waker"
+description = "07-ambient-agent: turns one event into at most one agent run, and dead-letters what fails"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.89"
+publish = false
+repository = "https://github.com/archistrate/archistrate-workloads"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+clap = { version = "4", features = ["derive", "env"] }
+# librdkafka, built from source and linked statically (workloads ADR 0003).
+rdkafka = { version = "0.40", default-features = false, features = ["cmake-build", "ssl-vendored", "curl-static", "zstd", "libz-static", "tokio"] }
+# TLS on the same vendored, static OpenSSL as librdkafka.
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "json"] }
+
+[dev-dependencies]
+jsonschema = { version = "0.67", default-features = false }
+
+[profile.release]
+strip = true
+lto = false

@@ -1,0 +1,94 @@
+# Admin-applied by deploy.sh into `kafka` (pre-tenancy compromise), deleted by
+# teardown.sh. The topics, and one ACL-only KafkaUser per identity: its name is the
+# Keycloak client id, the token's `azp` (workloads ADR 0003). No identity has Create,
+# so nothing is auto-created.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex07.alerts.v1
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  partitions: 3
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    retention.ms: 604800000
+    retention.bytes: 8388608
+    segment.bytes: 4194304
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: ex07.alerts.v1.dlq
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  partitions: 1
+  replicas: 3
+  config:
+    min.insync.replicas: 2
+    compression.type: zstd
+    retention.ms: 604800000
+    retention.bytes: 8388608
+    segment.bytes: 4194304
+---
+# The EventSource: reads the alerts. It can't call the agent.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-07-ambient-agent-events
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex07.alerts.v1, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: group, name: ex07.alerts, patternType: literal}
+        operations: [Read, Describe]
+---
+# The waker: writes dead letters. It can't read or write alerts.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-07-ambient-agent-waker
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex07.alerts.v1.dlq, patternType: literal}
+        operations: [Write, Describe]
+---
+# verify.sh's Jobs: the producer of alerts and the reader of dead letters.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: ex-07-ambient-agent-lab
+  namespace: kafka
+  labels:
+    strimzi.io/cluster: kafka
+    examples.platform.archistrate.dev/name: 07-ambient-agent
+spec:
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: ex07.alerts.v1, patternType: literal}
+        operations: [Write, Describe]
+      - resource: {type: topic, name: ex07.alerts.v1.dlq, patternType: literal}
+        operations: [Read, Describe]
+      # assign() looks up the group's coordinator; the reader never joins or commits.
+      - resource: {type: group, name: ex07.lab.reader, patternType: literal}
+        operations: [Describe]
