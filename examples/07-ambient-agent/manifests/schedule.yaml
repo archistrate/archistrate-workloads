@@ -1,0 +1,54 @@
+# ---------------------------------------------------------------------------
+# The schedule: a second way to wake the same agent (events.yaml is the first).
+#
+#   schedule (calendar) -> EventBus -> Sensor `alerts`, trigger `tick` -> waker /wake
+#
+# It adds no identity and no right: the waker calls the agent as its own Keycloak client
+# through the platform's route, so a tick counts against the same limits as an event.
+#
+# Every tick costs LLM tokens, so it is rare: at most one run a week. To turn it off,
+# remove this file from kustomization.yaml. An EventSource has no pause, and Argo Events
+# runs `replicas: 0` as 1.
+#
+# A tick that falls into a time without this pod is skipped, not caught up.
+# ---------------------------------------------------------------------------
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: schedule
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  eventBusName: default
+  replicas: 1
+  template:
+    # No Role and no token, like the Kafka EventSource.
+    serviceAccountName: alerts-eventsource
+    metadata:
+      labels:
+        examples.platform.archistrate.dev/name: 07-ambient-agent
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      seccompProfile: {type: RuntimeDefault}
+    container:
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 128Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+  calendar:
+    # Mondays, 06:00 UTC. The waker rounds a tick to its minute: two ticks of one minute
+    # are one run (waker/src/event.rs).
+    review:
+      schedule: "0 6 * * 1"
+      timezone: UTC
+      # What the agent is asked, in the form of an alert (schemas/alert.v1.json).
+      metadata:
+        alert: ScheduledReview
+        summary: >-
+          Weekly review, no alert fired. Name the most common cause of under-replicated
+          Kafka partitions and the first thing to check.

@@ -12,6 +12,7 @@ resources:
   - kafka-ca.yaml
   - network-policies.yaml
   - events.yaml
+  - schedule.yaml
   - waker.yaml
   - runtime.yaml
   - agent.yaml

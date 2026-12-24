@@ -4,20 +4,30 @@
 //! `data` is the Kafka EventSource's JSON: topic, partition, key, headers and the
 //! record's value, base64 again (`jsonBody: false`, because with `true` the EventSource
 //! drops a value that isn't JSON, and nobody would ever see it).
+//!
+//! A tick of the schedule (calendar EventSource) arrives in the same envelope. It becomes
+//! the record that a producer would have sent, so everything after that is shared.
 
 use std::collections::BTreeMap;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const ALERT_TYPE: &str = "dev.archistrate.ex07.alert.v1";
 
-/// One Kafka record, as the EventSource saw it.
+/// `ce_source` of a tick: this, then `<EventSource>/<event>`.
+pub const SCHEDULE_SOURCE: &str = "/ex-07-ambient-agent/schedule/";
+
+/// One Kafka record, as the EventSource saw it, or a tick in the same form.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Record {
-    /// Argo's event id: `<source>:<event>:<broker>:<topic>:<partition>:<offset>`.
+    /// Argo's event id: `<source>:<event>:<broker>:<topic>:<partition>:<offset>`, or
+    /// random for a tick.
     pub argo_id: String,
+    /// From the calendar EventSource, not from the topic.
+    pub scheduled: bool,
     pub topic: String,
     pub partition: i64,
     pub key: String,
@@ -34,6 +44,23 @@ struct Envelope {
 #[derive(Deserialize)]
 struct Context {
     id: String,
+    /// The kind of EventSource. Argo Events sets it; a producer can't.
+    #[serde(default, rename = "type")]
+    ty: String,
+    /// The EventSource's name.
+    #[serde(default)]
+    source: String,
+    /// The event's name in the EventSource.
+    #[serde(default)]
+    subject: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarData {
+    event_time: String,
+    #[serde(default)]
+    metadata: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +83,9 @@ impl Record {
         let data = STANDARD
             .decode(&envelope.data)
             .map_err(|e| format!("event data is not base64: {e}"))?;
+        if envelope.context.ty == "calendar" {
+            return Self::from_tick(envelope.context, &data);
+        }
         let data: KafkaData = serde_json::from_slice(&data)
             .map_err(|e| format!("event data is not a Kafka event: {e}"))?;
         let value = STANDARD
@@ -63,11 +93,47 @@ impl Record {
             .map_err(|e| format!("record value is not base64: {e}"))?;
         Ok(Self {
             argo_id: envelope.context.id,
+            scheduled: false,
             topic: data.topic,
             partition: data.partition,
             key: data.key,
             headers: data.headers.unwrap_or_default(),
             value,
+        })
+    }
+
+    /// The alert that the schedule raises. Argo gives every tick a random id, so the event
+    /// id is the slot the tick stands for. All that reaches the prompt comes from the slot
+    /// and the manifest: kagent refuses a repeated message id with a different text.
+    fn from_tick(context: Context, data: &[u8]) -> Result<Self, String> {
+        let data: CalendarData = serde_json::from_slice(data)
+            .map_err(|e| format!("event data is not a calendar event: {e}"))?;
+        let metadata = data.metadata.unwrap_or_default();
+        let slot = slot(&data.event_time, metadata.get("at").map(String::as_str))?
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        let id = format!("{}-{slot}", context.subject);
+        let source = format!("{SCHEDULE_SOURCE}{}/{}", context.source, context.subject);
+        let value = serde_json::json!({
+            "alert": metadata.get("alert"),
+            "severity": Severity::Info,
+            "summary": metadata.get("summary"),
+            "producer_id": format!("eventsource/{}", context.source),
+            "seq": 0,
+            "event_time": slot,
+            "ingest_time": Utc::now().to_rfc3339(),
+        });
+        let headers = [
+            ("ce_id", id.as_str()),
+            ("ce_source", &source),
+            ("ce_type", ALERT_TYPE),
+        ];
+        Ok(Self {
+            argo_id: context.id,
+            scheduled: true,
+            headers: headers.map(|(k, v)| (k.into(), v.into())).into(),
+            key: id,
+            value: value.to_string().into_bytes(),
+            ..Self::default()
         })
     }
 
@@ -82,6 +148,27 @@ impl Record {
             .map(String::as_str)
             .filter(|v| !v.trim().is_empty())
     }
+}
+
+/// The slot a tick stands for: `at` if the manifest sets it (verify.sh does), or else the
+/// nearest minute, which is as fine as cron gets. Not the minute it fired in: when the
+/// clock is set back a moment before the hour, the EventSource fires at 05:59:59 and
+/// again at 06:00:00.
+fn slot(event_time: &str, at: Option<&str>) -> Result<DateTime<Utc>, String> {
+    if let Some(at) = at {
+        return DateTime::parse_from_rfc3339(at)
+            .map(|t| t.to_utc())
+            .map_err(|e| format!("metadata.at {at:?}: {e}"));
+    }
+    // Go's Time.String(): "2026-12-28 06:00:00.000351 +0000 UTC m=+123.4".
+    let fields: Vec<&str> = event_time.split(' ').take(3).collect();
+    DateTime::parse_from_str(&fields.join(" "), "%Y-%m-%d %H:%M:%S%.f %z")
+        .ok()
+        .and_then(|t| {
+            let t = t.to_utc() + TimeDelta::seconds(30);
+            t.with_second(0)?.with_nanosecond(0)
+        })
+        .ok_or_else(|| format!("eventTime {event_time:?} is not a time"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +225,10 @@ impl Alert {
         );
         if ty != ALERT_TYPE {
             return Err(format!("ce_type is {ty}, not {ALERT_TYPE}"));
+        }
+        // Otherwise a producer could take a tick's id and message id before the tick does.
+        if source.starts_with(SCHEDULE_SOURCE) && !record.scheduled {
+            return Err(format!("ce_source {SCHEDULE_SOURCE} is the schedule's"));
         }
         let data: AlertData = serde_json::from_slice(&record.value)
             .map_err(|e| format!("the value is not an alert: {e}"))?;
@@ -260,6 +351,80 @@ pub mod tests {
             let error = alert(&body).unwrap_err();
             assert!(error.contains(why), "{error} should contain {why}");
         }
+    }
+
+    /// What the Sensor posts for a tick, in the form Argo Events 1.9.11 sends it.
+    pub fn tick(argo_id: &str, time: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+        let mut metadata = BTreeMap::from([("alert", "ScheduledReview"), ("summary", "Check it")]);
+        metadata.extend(extra.iter().copied());
+        let data = serde_json::json!({"eventTime": time, "metadata": metadata});
+        serde_json::to_vec(&serde_json::json!({
+            "context": {
+                "id": argo_id, "source": "schedule", "specversion": "1.0", "type": "calendar",
+                "datacontenttype": "application/json", "subject": "review", "time": "2026-12-28T06:00:00Z",
+            },
+            "data": STANDARD.encode(serde_json::to_vec(&data).unwrap()),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ticks_of_one_slot_are_one_event_and_the_next_slot_is_another() {
+        let on_time = "2026-12-28 06:00:00.000351 +0000 UTC m=+123.456";
+        let first = alert(&tick("a", on_time, &[])).unwrap();
+        assert_eq!(first.id, "review-2026-12-28T06:00:00Z");
+        assert_eq!(first.data.event_time, "2026-12-28T06:00:00Z");
+        for (same, time) in [
+            ("a moment early", "2026-12-28 05:59:59.998 +0000 UTC m=+1.5"),
+            ("late", "2026-12-28 06:00:20.5 +0000 UTC m=+1.5"),
+            ("no fraction", "2026-12-28 06:00:00 +0000 UTC"),
+            ("another zone", "2026-12-28 07:00:00.1 +0100 CET m=+1.5"),
+        ] {
+            let again = alert(&tick("b", time, &[])).unwrap();
+            assert_eq!(again.message_id(), first.message_id(), "{same}");
+            // kagent refuses the same message id with another text.
+            assert_eq!(again.prompt(), first.prompt(), "{same}");
+        }
+        let next = alert(&tick("c", "2027-01-04 06:00:00.1 +0000 UTC m=+9.5", &[])).unwrap();
+        assert_ne!(next.message_id(), first.message_id());
+    }
+
+    #[test]
+    fn a_fixed_slot_makes_every_tick_the_same_event() {
+        let at = [("at", "2026-12-24T03:04:05Z")];
+        let first = alert(&tick("a", "2026-12-24 03:04:20.1 +0000 UTC m=+1.5", &at)).unwrap();
+        let later = alert(&tick("b", "2026-12-24 03:09:35.1 +0000 UTC m=+1.5", &at)).unwrap();
+        assert_eq!(first.id, "review-2026-12-24T03:04:05Z");
+        assert_eq!(first.message_id(), later.message_id());
+        assert_eq!(first.prompt(), later.prompt());
+    }
+
+    #[test]
+    fn a_broken_schedule_says_why() {
+        for (body, why) in [
+            (tick("a", "yesterday", &[]), "is not a time"),
+            (
+                tick("a", "2026-12-28 06:00:00 +0000 UTC", &[("at", "soon")]),
+                "metadata.at",
+            ),
+        ] {
+            let error = Record::from_argo(&body).unwrap_err();
+            assert!(error.contains(why), "{error} should contain {why}");
+        }
+        let empty = tick("a", "2026-12-28 06:00:00 +0000 UTC", &[("summary", "")]);
+        assert!(alert(&empty).unwrap_err().contains("summary has 0"));
+    }
+
+    #[test]
+    fn a_producer_cannot_pass_for_the_schedule() {
+        let source = format!("{SCHEDULE_SOURCE}schedule/review");
+        let forged = [
+            ("ce_id", "review-2026-12-28T06:00:00Z"),
+            ("ce_source", source.as_str()),
+            ("ce_type", ALERT_TYPE),
+        ];
+        let error = alert(&argo(1, &forged, &value("s"))).unwrap_err();
+        assert!(error.contains("the schedule's"), "{error}");
     }
 
     #[test]

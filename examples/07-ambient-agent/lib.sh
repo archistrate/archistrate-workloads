@@ -87,6 +87,29 @@ waker_sessions() {
   AGENT_USER_TOKEN="$token" "$(ex_platform_script scripts/kagent/sessions-as.sh)" "$(client_id waker)" "$1" "$AGENT_REF"
 }
 
+# schedule_now <time>: a copy of the deployed schedule that ticks every 15 seconds, each time
+# as the slot <time>. All its ticks are therefore one event, which may start one agent run.
+# Every tick is a call that counts against the route's limit: delete it after a few.
+schedule_now() {
+  kubectl -n "$EX_NAMESPACE" get eventsources.argoproj.io schedule -o json | jq --arg at "$1" '
+    {apiVersion, kind, metadata: {name: "schedule-now", namespace: .metadata.namespace, labels: .metadata.labels}, spec}
+    | .spec.calendar.review |= (del(.schedule, .timezone) | .interval = "15s" | .metadata.at = $at)' \
+    | kubectl apply -f - >/dev/null
+}
+
+# eventsource_delete <name...>: delete them and wait until their pods are gone too.
+eventsource_delete() {
+  local name
+  kubectl -n "$EX_NAMESPACE" delete eventsources.argoproj.io "$@" --ignore-not-found --wait=true --timeout=120s >/dev/null || return 1
+  for name in "$@"; do
+    [[ -z "$(kubectl -n "$EX_NAMESPACE" get pods -l "eventsource-name=$name" -o name)" ]] \
+      || kubectl -n "$EX_NAMESPACE" wait pods -l "eventsource-name=$name" --for=delete --timeout=120s >/dev/null || return 1
+  done
+}
+
+# eventsource_log <name>
+eventsource_log() { kubectl -n "$EX_NAMESPACE" logs -l "eventsource-name=$1" --tail=-1 2>/dev/null || true; }
+
 # waker_image: what the Deployment runs, so the Jobs use the same image.
 waker_image() {
   kubectl -n "$EX_NAMESPACE" get deployment waker -o jsonpath='{.spec.template.spec.containers[0].image}'

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tear down example 07-ambient-agent and prove nothing is left. Idempotent.
 #
-# Order matters. First the EventSource and the Sensor, so no event starts another run.
+# Order matters. First the schedule, so no tick starts another run; then the Kafka
+# EventSource and the Sensor, so no event does.
 # Then the waker's kagent sessions: a session pins its Agent's Substrate actor template
 # and golden tag (platform ADR 0008 decision 4), and only its creator can delete it,
 # which here is the waker's Keycloak client. Then the Application, and last the
@@ -17,9 +18,19 @@ ex_ate_login
 # deletes the templates, so an orphaned tag still counts as a leftover.
 mapfile -t TEMPLATE_UIDS < <(ex_ate_template_uids "$EX_NAMESPACE" "$AGENT")
 
+ex_log "Stopping the schedule (auto-sync off, its EventSource deleted)"
+app=0
 if kubectl -n "$EX_ARGOCD_NAMESPACE" get application "$EX_APP" >/dev/null 2>&1; then
-  ex_log "Stopping the events (auto-sync off, EventSource and Sensor deleted)"
+  app=1
+  # Or else Argo CD puts it back.
   kubectl -n "$EX_ARGOCD_NAMESPACE" patch application "$EX_APP" --type merge -p '{"spec":{"syncPolicy":{"automated":null}}}' >/dev/null
+fi
+# schedule-now: from an interrupted verify.sh. Argo CD doesn't know it.
+eventsource_delete schedule schedule-now
+ex_ok "no schedule is running"
+
+if (( app )); then
+  ex_log "Stopping the events (EventSource and Sensor deleted)"
   kubectl -n "$EX_NAMESPACE" delete eventsources.argoproj.io,sensors.argoproj.io -l "$EX_SELECTOR" --wait=true --timeout=120s >/dev/null
   if [[ -n "$(kubectl -n "$EX_NAMESPACE" get pods -l 'sensor-name=alerts' -o name)" ]]; then
     kubectl -n "$EX_NAMESPACE" wait pods -l 'sensor-name=alerts' --for=delete --timeout=120s >/dev/null

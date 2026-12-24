@@ -4,9 +4,10 @@
 # something that answers like kagent: no Argo CD, Substrate or model. Sourced after
 # lib.sh, with TMP set to a private directory.
 #
-# Cost: two agent runs. The calls that probe the route ask for a task that doesn't
-# exist, so none of them starts a run. All of them count against the route's limits
-# (4 a minute, 20 an hour), so verify.sh fits about twice into an hour.
+# Cost: three agent runs, one for the schedule and two for events. The calls that probe
+# the route ask for a task that doesn't exist, so none of them starts a run. All of them
+# count against the route's limits (4 a minute, 20 an hour): about ten calls, so
+# verify.sh fits about twice into an hour.
 # ---------------------------------------------------------------------------
 
 failures=0
@@ -107,6 +108,51 @@ a_refused_call_is_retried() {
   logged "$LIMITED" retry | jq -r '"    try failed: \(.reason)"' >&2
   [[ "$(logged "$LIMITED" retry | jq -r .reason | sort -u)" == rate_limited ]] \
     && (( $(logged "$LIMITED" completed | wc -l) == 1 ))
+}
+
+# The deployed schedule: ready, and its pod's own log says when it ticks next. This is
+# all that is checked of the cron expression; the ticks below come from a copy.
+the_schedule_is_weekly() {
+  local next
+  kubectl -n "$EX_NAMESPACE" get eventsources.argoproj.io schedule -o json \
+    | jq -e '[.status.conditions[]? | .status] | length >= 1 and all(. == "True")' >/dev/null \
+    || { echo "    eventsource/schedule is not ready" >&2; return 1; }
+  next="$(eventsource_log schedule | grep 'expected next calendar event' | tail -1 \
+    | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} \+0000 UTC' | tail -1 || true)"
+  echo "    next tick: ${next:-unknown}" >&2
+  [[ -n "$next" && "$(date -u -d "${next% UTC}" '+%u %H:%M:%S')" == "1 06:00:00" ]]
+}
+
+SLOT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+SCHEDULED="review-$SLOT"
+a_tick_wakes_the_agent() {
+  local deadline ticks=0
+  eventsource_delete schedule-now && schedule_now "$SLOT" || return 1
+  deadline=$((SECONDS + 180))
+  while (( ticks < 2 && SECONDS < deadline )); do
+    sleep 2
+    ticks="$(eventsource_log schedule-now | grep -c 'Succeeded to publish an event' || true)"
+  done
+  # First of all: it ticks until it is gone.
+  eventsource_delete schedule-now || return 1
+  (( ticks >= 2 )) || { echo "    $ticks tick(s) within 180s" >&2; return 1; }
+  wait_logged "$SCHEDULED" completed 1 330 || return 1
+  logged "$SCHEDULED" completed | head -1 | jq -r '"    task \(.task_id) after \(.ms) ms: \(.reply | gsub("\n"; " | "))"' >&2
+}
+# Different ticks (Argo's ids differ), one task. That kagent started one run is verify.sh's
+# session count.
+the_other_ticks_got_that_run() {
+  wait_logged "$SCHEDULED" completed 2 330 || return 1
+  logged "$SCHEDULED" completed | jq -se '(map(.argo_id) | unique | length >= 2)
+    and (map(.task_id) | unique | length == 1) and (map(.message_id) | unique | length == 1)' >/dev/null \
+    || { logged "$SCHEDULED" completed | sed 's/^/    /' >&2; return 1; }
+}
+
+schedule_checks() {
+  ex_log "From the schedule to the agent"
+  check "the schedule is ready, and ticks next on a Monday at 06:00 UTC" the_schedule_is_weekly
+  check "a tick, made now, wakes the agent, and its run completes" a_tick_wakes_the_agent
+  check "another tick of the same slot gets the first run's task" the_other_ticks_got_that_run
 }
 
 event_checks() {
