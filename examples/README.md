@@ -50,7 +50,7 @@ Rules:
   kind nodes.
 * Every object carries `examples.platform.archistrate.dev/name=<NN-name>` (the domain comes from
   [`_lib/config.sh`](_lib/config.sh)), so [`_lib/leftovers.sh`](_lib/leftovers.sh) can prove teardown is complete.
-* Namespaces are `ex-<NN-name>`. No secrets beyond kind `change-me-*` placeholders.
+* Namespaces are `ex-<NN-name>`. No secrets in Git: `deploy.sh` generates them.
 
 ## Pre-tenancy compromise (until platform Step E.9)
 

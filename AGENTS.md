@@ -8,7 +8,8 @@ This file is the operating manual.
 
 1. **Never commit, push or merge unless the user asks.** Work on a branch named `se3/<step-or-topic>-<slug>`. `main`
    only changes through a PR that passes the `ci-ok` check ([.github/rulesets/](.github/rulesets/README.md)).
-2. **Never write a secret into the repo.** Examples may contain kind-only `change-me-*` placeholders, nothing else.
+2. **Never write a secret into the repo.** No placeholder passwords either: `deploy.sh` generates
+   what an example needs.
 3. **Every unit ships `kind`, `dev` and `prod` overlays** from its first PR (`deploy/envs/<env>/`). Never hard-code
    kind-only values (`*.kind.archistrate.dev`, `rustfs`, `ghcr.io`) outside an env overlay. A kind-only mechanism
    needs a named EKS analog in its README.
