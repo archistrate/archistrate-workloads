@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------
+# The example's own kagent runtime (platform ADR 0008 decision 3): a WorkerPool
+# with its worker ServiceAccount, and the Harness its Agent references. Agent ->
+# Harness -> WorkerPool references are namespace-local, so every agent
+# namespace has its own. The worker pod (gVisor; ~1m CPU / 15 MiB idle) exists
+# only while this Application does; Substrate generates its NetworkPolicy.
+#
+# Wave 0 (SA, WorkerPool) before wave 1 (Harness) before wave 2 (Agent). Argo CD
+# health: WorkerPool Healthy once its worker is ready; Agent once Ready (golden
+# snapshot taken). Both checks live in the platform's bootstrap values.
+# ---------------------------------------------------------------------------
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalog-agent-worker
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+---
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: catalog-agent
+  labels:
+    # Placement labels kagent-generated actor templates select on; keep them.
+    kagent.dev/worker-pool-name: catalog-agent
+    kagent.dev/worker-pool-namespace: ex-04-registry
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  replicas: 1
+  # The platform's mirror of the Substrate worker (same release as its substrate
+  # tier: archistrate-platform infrastructure/images/substrate/images.yaml).
+  workerImage: ghcr.io/archistrate/images/ateworker-gvisor:v1.0.1
+  sandboxClasses:
+    - name: gvisor
+      configRef:
+        name: gvisor-default
+  template:
+    serviceAccountName: catalog-agent-worker
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Harness
+metadata:
+  name: catalog-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  # Go ADK runtime from the kagent release catalog.
+  kagent: {}
+  substrate:
+    workerPoolRef:
+      name: catalog-agent
+    snapshotPolicy:
+      # The platform's Substrate snapshot bucket, one prefix per agent namespace.
+      location: gs://ate-snapshots/ex-04-registry/

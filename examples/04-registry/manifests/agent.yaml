@@ -1,0 +1,63 @@
+# ---------------------------------------------------------------------------
+# catalog-agent: finds agents and MCP servers in the platform's Agent Registry.
+# It reads the catalog as ITSELF: Substrate's egress gateway replaces a
+# placeholder with a short-lived JWT of the executing actor (sub
+# actor/ex-04-registry/<actor>). The route and its policies belong to the
+# platform's agentregistry tier, which lists this atespace; nothing here could
+# grant it more. Its MCP server has no write tools, and its REST API, where
+# publishing happens, accepts Keycloak tokens only.
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: RemoteMCPServer
+metadata:
+  name: registry
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  description: "The platform's Agent Registry behind agentgateway: read-only discovery of agents and MCP servers."
+  url: http://agentgateway.agentgateway.svc.cluster.local:8080/mcp/actors/agentregistry
+  protocol: STREAMABLE_HTTP
+  timeout: 60s
+  actorJwt:
+    # The audience the platform's route expects (agentregistry tier, agentgateway.yaml).
+    audiences: [agentregistry]
+    expirationSeconds: 900
+---
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: catalog-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  harnessRef:
+    name: catalog-agent
+  template:
+    inline:
+      description: >-
+        archistrate-workloads example 04-registry: finds registered agents and MCP
+        servers in the platform's Agent Registry.
+      modelConfig:
+        name: shared-openai
+        namespace: kagent
+      # No entry is named here: the agent can only learn about them from the registry.
+      systemPrompt: |
+        You are catalog-agent, an example agent of the Archistrate platform.
+        You help people find agents and MCP servers in the platform's Agent Registry.
+        Always look in the registry before you answer. list_servers and list_agents
+        return whole entries. Their search argument matches entry names only, so list
+        without it when you look for a capability, and read the descriptions.
+        Name each entry exactly as it is registered, and quote its URL and who may call it.
+        If nothing fits, say so. Never invent an entry.
+        You can only read the registry. If asked to publish or change something, say so
+        in one sentence.
+      tools:
+        - mcp:
+            server:
+              kind: RemoteMCPServer
+              name: registry
+            tools:
+              - list_servers
+              - get_server
+              - list_agents
+              - get_agent

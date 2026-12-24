@@ -1,0 +1,12 @@
+# Synced by Argo CD Application ex-04-registry (project `examples`) into the
+# platform-owned agent namespace ex-04-registry.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ex-04-registry
+labels:
+  - pairs:
+      examples.platform.archistrate.dev/name: 04-registry
+    includeTemplates: true
+resources:
+  - runtime.yaml
+  - agent.yaml
