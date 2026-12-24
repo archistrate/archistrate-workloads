@@ -44,6 +44,7 @@ expect "no leftovers after delete" 0 '^$' ex_registry_leftovers "$f"
 start two
 expect "an entry that fails inside a 200 fails the apply" 1 'failed for: Agent/two: validation' ex_registry_apply "$f"
 expect "an entry that fails inside a 200 fails the delete" 1 'failed for: Agent/two: delete: database' ex_registry_delete "$f"
+# shellcheck disable=SC2031  # lib() sources registry.sh in a subshell on purpose
 export ARCTL_API_TOKEN=reader
 expect "a refused token names the role" 1 'HTTP 403.*agentregistry-publisher' ex_registry_apply "$f"
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
