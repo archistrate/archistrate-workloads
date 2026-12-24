@@ -1,0 +1,11 @@
+# Images built from this example (docs/adr/0002-workload-images.md).
+# tag = inputs-<sha256 of the Git tree hashes of `inputs`>[:12]; the manifests pin
+# the digest (scripts/images/pin.sh examples/02-mcp-actor-jwt).
+images:
+  - name: notes-mcp
+    repository: ghcr.io/archistrate/workloads/examples/02-mcp-actor-jwt/notes-mcp
+    context: .
+    dockerfile: examples/02-mcp-actor-jwt/Dockerfile
+    inputs:
+      - examples/02-mcp-actor-jwt/notes-mcp
+      - examples/02-mcp-actor-jwt/Dockerfile

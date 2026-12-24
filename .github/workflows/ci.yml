@@ -2,8 +2,8 @@
 # PR gate: the ONE status check the `main` ruleset requires (`ci-ok`).
 #
 # Every job runs on every PR (they're cheap), so no required check is ever
-# skipped by a path filter. The Rust job is a no-op until a root Cargo.toml
-# exists. The images job checks that manifests pin each workload image to the
+# skipped by a path filter. The Rust job checks every Cargo workspace
+# (scripts/rust.sh). The images job checks that manifests pin each workload image to the
 # digest of its current inputs tag (docs/adr/0002-workload-images.md).
 # `ci-ok` aggregates: a failed or cancelled job fails the gate.
 # Ruleset: .github/rulesets/main.json
@@ -67,24 +67,20 @@ jobs:
             target
           # No restore-keys: an older cache would be saved again together with the new build
           # output, and grow with every Cargo.lock until it fills the runner's disk.
-          key: rust-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-      - name: cargo fmt + clippy + test
+          key: rust-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install cargo-deny
         run: |
-          if [[ ! -f Cargo.toml ]]; then echo "No Cargo workspace yet; skipping."; exit 0; fi
-          rustup component add rustfmt clippy
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-      - name: cargo deny (licenses, sources)
-        run: |
-          if [[ ! -f Cargo.toml ]]; then exit 0; fi
           set -euo pipefail
           name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
           curl -fsSLo /tmp/cargo-deny.tgz \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
           echo "${CARGO_DENY_SHA256}  /tmp/cargo-deny.tgz" | sha256sum -c -
           tar -xzf /tmp/cargo-deny.tgz -C /tmp
-          "/tmp/${name}/cargo-deny" check licenses sources
+          sudo install "/tmp/${name}/cargo-deny" /usr/local/bin/
+      - name: fmt, clippy, test and licenses of every Cargo workspace
+        run: |
+          rustup component add rustfmt clippy
+          scripts/rust.sh
 
   # Web UIs (every package-lock.json): type-check and the npm license gate
   # (docs/adr/0002-workload-images.md, decision 8). The image builds repeat both.

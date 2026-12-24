@@ -46,8 +46,7 @@ negative checks; `teardown.sh` ends with the leftover check.
 ```bash
 scripts/lint.sh                    # shellcheck + yamllint
 scripts/render.sh kind dev prod    # render units and examples per env, then kubeconform
-cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-cargo deny check licenses sources  # the license allow-list (deny.toml)
+scripts/rust.sh                    # every Cargo workspace: fmt, clippy, tests, license allow-list (deny.toml)
 ```
 
 Images ([ADR 0002](docs/adr/0002-workload-images.md)): a unit's `images.yaml` lists each image's input paths. A push
