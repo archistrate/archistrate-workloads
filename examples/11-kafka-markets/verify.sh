@@ -67,6 +67,10 @@
 # seconds; each table has exactly the auditor's records, no duplicate and no hole,
 # also after ch-sink was killed with open batches; a paused ch-sink keeps its
 # partitions while the Kafka engine goes on. Without ClickHouse: no page, no panel.
+#
+# K.7b (Kafka Connect, if deployed with it): Strimzi runs the worker in this
+# namespace; the connector's table is a third path in every check above, also after
+# the worker was killed inside an INSERT. Without it: no third path, no connector.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -154,8 +158,8 @@ check "lake-sink-0 and market-auditor-0 are ready" consumers_ready
 check "the 8 lab consumers (lab-consumer-0 … -7) are ready" lab_consumers_ready
 check "kafka-console and its oauth2-proxy are ready" console_ready
 check "the Strimzi cluster CA was copied into $EX_NAMESPACE by ESO" ca_copied
-check "10 KafkaTopics are Ready" crs_ready kafkatopics 10
-check "8 KafkaUsers are Ready" crs_ready kafkausers 8
+check "14 KafkaTopics are Ready" crs_ready kafkatopics 14
+check "9 KafkaUsers are Ready" crs_ready kafkausers 9
 check "RustFS bucket $BUCKET and the ${#RUSTFS_SAS[@]} ServiceAccount policies exist" rustfs_present
 check "the schema fixtures pass and fail as labelled" quiet_lab lab schemas
 check "offsets advance on every partition of $T and $Q (as $(client_id lab))" \
@@ -923,9 +927,12 @@ check "admin: an auditor view reset rebuilds from the start of the simulated day
 check "admin: lake-sink and the auditor reset to the Git defaults (the sink's needs the confirmation)" consumers_reset
 check "every Lab change of lake-sink and the auditor is in $AUDIT (ok, denied, error)" consumers_audited
 
-ex_log "ClickHouse (K.7a): two ingestion paths, one table each"
+ex_log "ClickHouse (K.7a, K.7b): two ingestion paths, or three with Kafka Connect, one table each"
 CH_LAB=/lab/ch-sink
 ch_deployed() { kubectl -n "$EX_NAMESPACE" get statefulset ch-sink >/dev/null 2>&1; }
+connect_deployed() { kubectl -n "$EX_NAMESPACE" get kafkaconnect "$CONNECT_CLUSTER" >/dev/null 2>&1; }
+CH_PATHS=2 CH_TABLES=9
+if connect_deployed; then CH_PATHS=3 CH_TABLES=12; fi
 ch_absent() { # deployed without the tier: the page is a 404, the Lab has no ch-sink panel
   api_status viewer /clickhouse 404 \
     && api viewer /me '.clickhouse == false' >/dev/null \
@@ -939,7 +946,7 @@ ch_tables() {
   local out
   out="$(ch_schema list)" || { printf '%s\n' "$out" >&2; return 1; }
   printf '%s\n' "$out" >&2
-  [[ "$(grep -c '^ *table ' <<<"$out")" == 9 ]]
+  [[ "$(grep -c '^ *table ' <<<"$out")" == "$CH_TABLES" ]]
 }
 ch_reader_refused() { # the console's user may only SELECT
   local out
@@ -948,13 +955,13 @@ ch_reader_refused() { # the console's user may only SELECT
   grep -q 'ACCESS_DENIED' <<<"$out"
 }
 ch_view_line() { jq -c '{replicas: [.replicas[] | {name, error, tables: [.tables[] | {table, rows, newest_age_ms}]}], latency, errors}' <<<"$1"; }
-ch_replicas_fresh() { # both replicas, both tables, a record younger than 30 s (a simulated night has none: wait for the day)
+ch_replicas_fresh() { # both replicas, every path's table, a record younger than 30 s (a simulated night has none: wait for the day)
   local deadline=$((SECONDS + 600)) v=""
   while (( SECONDS < deadline )); do
-    v="$(api viewer /clickhouse 2>/dev/null)" && jq -e '(.replicas | length) == 2
-        and all(.replicas[]; .error == null and (.tables | length) == 2
+    v="$(api viewer /clickhouse 2>/dev/null)" && jq -e --argjson n "$CH_PATHS" '(.replicas | length) == 2
+        and all(.replicas[]; .error == null and (.tables | length) == $n
           and all(.tables[]; .rows > 0 and .newest_age_ms != null and .newest_age_ms < 30000))
-        and (.latency | length) == 2 and all(.latency[]; .records > 0 and .p99_ms < 30000)
+        and (.latency | length) == $n and all(.latency[]; .records > 0 and .p99_ms < 30000)
         and (.bars | length) > 0 and all(.bars[]; .low <= .open and .open <= .high and .low <= .close and .close <= .high)' \
         <<<"$v" >/dev/null && { printf '    %s\n' "$(ch_view_line "$v")" >&2; return 0; }
     sleep 5
@@ -967,7 +974,7 @@ ch_equal() { # [offsets JSON: partition -> offset the comparison has to reach]: 
   # A night (5 minutes without records) can hold back the last batches.
   local past="${1:-null}" deadline=$((SECONDS + 720)) r=""
   while (( SECONDS < deadline )); do
-    r="$(api viewer /clickhouse/reconcile 2>/dev/null)" && jq -e --argjson past "$past" '(.paths | length) == 2
+    r="$(api viewer /clickhouse/reconcile 2>/dev/null)" && jq -e --argjson past "$past" --argjson n "$CH_PATHS" '(.paths | length) == $n
         and all(.paths[]; .state == "equal" and (.partitions | length) == 6
           and all(.partitions[]; .rows > 0 and .last >= (($past // {})[.partition | tostring] // 0)))' <<<"$r" >/dev/null && {
       printf '    %s\n' "$(ch_rec_line "$r")" >&2
@@ -1019,17 +1026,49 @@ ch_resumes_equal() {
     && comp_until ch-sink 30 '.control.reset and .instances[0].phase == "running" and .instances[0].effective == .defaults and '"$SYNCED" \
     && ch_equal "$ends"
 }
+connect_ready() {
+  kubectl -n "$EX_NAMESPACE" wait kafkaconnect/"$CONNECT_CLUSTER" kafkaconnector/"$CONNECTOR" --for=condition=Ready --timeout=60s >/dev/null \
+    && tracked kafka.strimzi.io KafkaConnect kafkaconnects "$CONNECT_CLUSTER" \
+    && tracked kafka.strimzi.io KafkaConnector kafkaconnectors "$CONNECTOR"
+}
+connect_running() { # the operator refreshes the state every 2 minutes
+  local deadline=$((SECONDS + 180))
+  until api viewer /clickhouse '.connect.error == null and (.connect.connectors | length) == 1 and (.connect.connectors[0]
+      | .name == "trades" and .exactly_once and .state == "RUNNING" and (.tasks | length) == 1 and .tasks[0].state == "RUNNING")' >/dev/null 2>&1; do
+    (( SECONDS < deadline )) || { api viewer /clickhouse .connect >&2 || true; return 1; }
+    sleep 5
+  done
+}
+connect_absent() { api viewer /clickhouse '.connect == null and all(.paths[]; .connector == null)' >/dev/null; }
+connect_crash_recovers() { # the state says "before", the INSERT may be in: the replay carries the same token
+  local batch ends
+  batch="$(connect_crash_inside 420)" || { printf '    no batch caught in flight\n' >&2; return 1; } # 420 s spans a night
+  read -r -a batch <<<"$batch"
+  printf '    killed inside the INSERT of partition %s, offsets %s-%s (rows in the table: %s)\n' "${batch[@]}" >&2
+  ends="$(ch_log_ends)" && ch_equal "$ends"
+}
 if ch_deployed; then
   check "ch-sink-0 is ready and tracked by $EX_APP" ch_ready
-  check "the 9 tables and views exist in ClickHouse database ex11_markets" ch_tables
+  check "the $CH_TABLES tables and views exist in ClickHouse database ex11_markets" ch_tables
   check "the console's ClickHouse user can't create a table (ACCESS_DENIED)" ch_reader_refused
   check "viewer: the Kafka engine's group $CH_GROUP has a member per replica and 6 partitions" ch_engine_group
-  check "viewer: both replicas have both paths' rows within 30 s of being produced, and the bars hold" ch_replicas_fresh
+  if connect_deployed; then
+    check "KafkaConnect $CONNECT_CLUSTER and its connector $CONNECTOR are Ready and tracked by $EX_APP" connect_ready
+    check "viewer: the connector and its task are RUNNING, exactly once" connect_running
+    check "Kafka Connect can't write the trades topic (TOPIC_AUTHORIZATION_FAILED)" \
+      quiet_lab connect produce --topic "$T" --expect denied
+  else
+    check "deployed without Kafka Connect: no third path, no connector" connect_absent
+  fi
+  check "viewer: both replicas have every path's rows within 30 s of being produced, and the bars hold" ch_replicas_fresh
   check "viewer: each path's table has exactly the auditor's records (no duplicate, nothing missing)" ch_equal
   check "ch-sink killed with open batches (kill -9): the replay inserts nothing twice" ch_sink_crash_recovers
+  if connect_deployed; then
+    check "Kafka Connect killed inside an INSERT (kill -9): the replay inserts nothing twice" connect_crash_recovers
+  fi
   check "viewer: pausing ch-sink is refused (403)" sends viewer 403 PATCH "$CH_LAB" '{"spec":{"running":false}}'
   check "admin: pausing ch-sink freezes its table only; the Kafka engine goes on" ch_pause_is_its_own
-  check "admin: ch-sink reset to the Git defaults drains its lag, and both tables are equal again" ch_resumes_equal
+  check "admin: ch-sink reset to the Git defaults drains its lag, and every table is equal again" ch_resumes_equal
 else
   check "deployed without ClickHouse: no page (404), no ch-sink in the Lab" ch_absent
 fi

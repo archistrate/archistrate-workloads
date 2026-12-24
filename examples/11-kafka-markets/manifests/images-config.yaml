@@ -1,0 +1,4 @@
+# kustomize: where else an image is named (kustomization.yaml `configurations`).
+images:
+  - path: spec/image
+    kind: KafkaConnect

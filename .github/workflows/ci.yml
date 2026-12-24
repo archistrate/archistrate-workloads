@@ -65,8 +65,9 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: rust-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: rust-${{ runner.os }}-
+          # No restore-keys: an older cache would be saved again together with the new build
+          # output, and grow with every Cargo.lock until it fills the runner's disk.
+          key: rust-v2-${{ runner.os }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
       - name: Install cargo-deny
         run: |
           set -euo pipefail

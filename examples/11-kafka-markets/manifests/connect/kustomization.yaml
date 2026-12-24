@@ -1,0 +1,11 @@
+# Kafka Connect, the third ingestion path (K.7b). A Component of its own, because it needs
+# more than ../clickhouse: the platform's grant for Strimzi (P10), and about 0.7 GiB for a
+# JVM. deploy.sh adds it to the Application (EX11_CONNECT); ../kustomization.yaml doesn't
+# list it, but its `configurations` make the image digest apply to KafkaConnect.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - kafka-connect.yaml
+  - connector-trades.yaml
+patches:
+  - path: kafka-console.yaml

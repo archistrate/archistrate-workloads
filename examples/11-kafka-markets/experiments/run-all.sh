@@ -2,7 +2,8 @@
 # Run the experiments one after the other and print what held.
 #
 # Usage: experiments/run-all.sh [<theme or id>...]
-#   themes: groups delivery replay backpressure state admin (default: all of these), brokers
+#   themes: groups delivery replay backpressure state admin (default: all of these),
+#           pipelines (A3: needs ClickHouse and Kafka Connect), brokers
 #   e.g. run-all.sh groups B2 S4
 #        EX11_DISRUPTIVE=1 run-all.sh brokers
 #
@@ -22,6 +23,7 @@ declare -A THEMES=(
   [backpressure]="B1 B2 B3 B4 B5 B6 B7"
   [state]="S1 S2 S3 S4"
   [admin]="A1 A2 O3"
+  [pipelines]="A3"
   [brokers]="O4 O1 D1 D2 O2"
 )
 ORDER=(groups delivery replay backpressure state admin)
@@ -36,7 +38,7 @@ for want in "${@:-all}"; do
   elif [[ -x "$want.sh" && "$want" =~ ^[A-Z][0-9]$ ]]; then
     ids+=("$want")
   else
-    printf 'Error: %s is neither a theme (%s brokers) nor an experiment.\n' "$want" "${ORDER[*]}" >&2; exit 2
+    printf 'Error: %s is neither a theme (%s pipelines brokers) nor an experiment.\n' "$want" "${ORDER[*]}" >&2; exit 2
   fi
 done
 stops_brokers() { [[ " ${THEMES[brokers]} " == *" $1 "* ]]; }

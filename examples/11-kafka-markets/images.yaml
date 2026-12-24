@@ -32,3 +32,11 @@ images:
       - examples/11-kafka-markets/console/scripts
       - examples/11-kafka-markets/console/src
       - examples/11-kafka-markets/console.Dockerfile
+  # Kafka Connect with ClickHouse's sink connector (K.7b), next to Strimzi's operator.
+  - name: connect
+    repository: ghcr.io/archistrate/workloads/examples/11-kafka-markets/connect
+    context: .
+    dockerfile: examples/11-kafka-markets/connect.Dockerfile
+    inputs:
+      - examples/11-kafka-markets/connect
+      - examples/11-kafka-markets/connect.Dockerfile

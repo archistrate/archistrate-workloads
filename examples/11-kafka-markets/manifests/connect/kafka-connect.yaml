@@ -1,0 +1,69 @@
+# Kafka Connect with ClickHouse's sink connector (K.7b, DESIGN §7.6): the ingestion path
+# that is configuration instead of code. Strimzi's operator runs it in this namespace,
+# because the platform lists the namespace in its watchNamespaces (platform ADR 0010, P10).
+# One worker: pod ex11-connect-0. The connectors are KafkaConnector resources.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnect
+metadata:
+  name: ex11
+  annotations:
+    # The operator owns the connectors: a change through Connect's REST API is reverted.
+    strimzi.io/use-connector-resources: "true"
+spec:
+  # Keep it at the version of the image's base (../../connect.Dockerfile).
+  version: 4.3.0
+  replicas: 1
+  image: ghcr.io/archistrate/workloads/examples/11-kafka-markets/connect
+  bootstrapServers: kafka-kafka-bootstrap.kafka.svc:9096
+  tls:
+    trustedCertificates:
+      - {secretName: kafka-cluster-ca, certificate: ca.crt}
+  # "OAuth over PLAIN", as the Spark jobs: the broker exchanges the client id and secret
+  # for a Keycloak token, so the principal is ex-11-kafka-markets-connect.
+  authentication:
+    type: plain
+    username: ex-11-kafka-markets-connect
+    passwordSecret: {secretName: kafka-client-connect, password: client-secret}
+  # The worker's group and its three topics (../../prereq/kafka-topics.yaml).
+  groupId: ex11.connect
+  configStorageTopic: ex11.connect.configs
+  offsetStorageTopic: ex11.connect.offsets
+  statusStorageTopic: ex11.connect.status
+  config:
+    key.converter: org.apache.kafka.connect.storage.StringConverter
+    value.converter: org.apache.kafka.connect.json.JsonConverter
+    value.converter.schemas.enable: false
+    # How often a sink commits its offsets (★ Kafka's default is 60 s): what a crash
+    # delivers again.
+    offset.flush.interval.ms: 15000
+    # One worker: nobody could take over the tasks of a lost one, so don't wait for it.
+    scheduled.rebalance.max.delay.ms: 0
+    # Reads the ClickHouse password from the mounted Secret; the REST API and the
+    # configs topic only show the reference.
+    config.providers: directory
+    config.providers.directory.class: org.apache.kafka.common.config.provider.DirectoryConfigProvider
+    config.providers.directory.param.allowed.paths: /mnt/clickhouse
+  jvmOptions:
+    "-Xms": 256m
+    "-Xmx": 512m
+  resources:
+    requests: {cpu: 100m, memory: 640Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  template:
+    pod:
+      metadata:
+        labels:
+          app.kubernetes.io/part-of: ex-11-kafka-markets
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - {name: clickhouse, secret: {secretName: clickhouse-connect}}
+        - {name: platform-ca, configMap: {name: platform-ca-bundle}}
+    connectContainer:
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      volumeMounts:
+        - {name: clickhouse, mountPath: /mnt/clickhouse, readOnly: true}
+        - {name: platform-ca, mountPath: /mnt/platform-ca, readOnly: true}

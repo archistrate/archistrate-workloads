@@ -1,0 +1,12 @@
+# The console's third ingestion path, and the state of the connectors (prereq/console-rbac.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka-console
+spec:
+  template:
+    spec:
+      containers:
+        - name: kafka-console
+          env:
+            - {name: CONSOLE_KAFKA_CONNECT, value: ex11}

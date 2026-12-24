@@ -1,0 +1,30 @@
+# What the ClickHouse sink's jar (clickhouse-kafka-connect 1.7.0) bundles, by hand: a jar is
+# outside `cargo deny` (docs/adr/0002-workload-images.md, decision 8). The image build
+# (third-party-notices.sh) fails if the jar contains a package or a Maven artifact that isn't
+# listed here, so an upgrade needs a new look at the licenses.
+# Tab-separated: Maven artifact, SPDX license, package directories (space-separated), version
+# if the jar doesn't tell it.
+com.clickhouse.kafka:clickhouse-kafka-connect	Apache-2.0	com/clickhouse/kafka	1.7.0
+com.clickhouse:client-v2, clickhouse-client, clickhouse-http-client, clickhouse-data	Apache-2.0	com/clickhouse/client com/clickhouse/config com/clickhouse/data com/clickhouse/logging	0.9.6
+at.yawk.lz4:lz4-java	Apache-2.0 AND BSD-2-Clause	net/jpountz	
+com.fasterxml.jackson.core:jackson-annotations	Apache-2.0	com/fasterxml/jackson/annotation	
+com.fasterxml.jackson.core:jackson-core	Apache-2.0 AND MIT	com/fasterxml/jackson/core	
+com.fasterxml.jackson.core:jackson-databind	Apache-2.0	com/fasterxml/jackson/databind	
+com.google.code.gson:gson	Apache-2.0	com/google/gson	
+com.google.errorprone:error_prone_annotations	Apache-2.0	com/google/errorprone	
+com.google.guava:failureaccess	Apache-2.0		
+com.google.guava:guava	Apache-2.0	com/google/common com/google/thirdparty	
+com.google.guava:listenablefuture	Apache-2.0		
+com.google.j2objc:j2objc-annotations	Apache-2.0	com/google/j2objc	
+commons-codec:commons-codec	Apache-2.0	org/apache/commons/codec	
+commons-io:commons-io	Apache-2.0	org/apache/commons/io	
+org.apache.commons:commons-compress	Apache-2.0	org/apache/commons/compress	
+org.apache.commons:commons-lang3	Apache-2.0	org/apache/commons/lang3	
+org.apache.httpcomponents.client5:httpclient5	Apache-2.0	org/apache/hc/client5	
+org.apache.httpcomponents.core5:httpcore5	Apache-2.0	org/apache/hc/core5	
+org.apache.httpcomponents.core5:httpcore5-h2	Apache-2.0		
+org.jspecify:jspecify	Apache-2.0	org/jspecify	1.0.0
+org.ow2.asm:asm	BSD-3-Clause	org/objectweb/asm	9.7
+org.roaringbitmap:RoaringBitmap	Apache-2.0	org/roaringbitmap	1.0.6
+org.slf4j:slf4j-api	MIT	org/slf4j	
+publicsuffix.org:effective_tld_names.dat	MPL-2.0	org/publicsuffix	

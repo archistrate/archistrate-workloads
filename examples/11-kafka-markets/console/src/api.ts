@@ -534,7 +534,9 @@ export interface ReconcileView {
 // ClickHouse (K.7a, DESIGN §7.6): one table per ingestion path.
 export interface ClickHouseView {
   database: string;
-  paths: { table: string; title: string; group: string }[];
+  paths: { table: string; title: string; group: string; connector: string | null }[];
+  // Only with Kafka Connect (K.7b): what Strimzi reports about its connectors.
+  connect: { connectors: Connector[]; error: string | null } | null;
   replicas: {
     name: string;
     error: string | null;
@@ -543,6 +545,15 @@ export interface ClickHouseView {
   latency: { table: string; records: number; p50_ms: number | null; p99_ms: number | null }[];
   bars: ClickHouseBar[];
   errors: { records: number; last_error: string; last_at: string } | null;
+}
+
+export interface Connector {
+  name: string;
+  state: string | null;
+  error: string | null;
+  tasks: { id: number; state: string; error: string | null }[];
+  restarts: number;
+  exactly_once: boolean;
 }
 
 export interface ClickHouseBar {
@@ -571,6 +582,7 @@ export interface ClickHouseReconcile {
     auditor_clean?: boolean;
     duplicates?: number;
     missing?: number;
+    invalid?: number;
     partitions: {
       partition: number;
       first: number;

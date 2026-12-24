@@ -1,0 +1,68 @@
+# Path 2: the trades topic into table trades_connect, exactly once if the connector keeps
+# its promise (experiment A3). How it tries to: before and after each INSERT it writes the
+# batch's offsets to table connect_state, which lives in ClickHouse Keeper. After a crash
+# it compares what Kafka delivers again with that range.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaConnector
+metadata:
+  name: trades
+  labels:
+    strimzi.io/cluster: ex11
+spec:
+  class: com.clickhouse.kafka.connect.ClickHouseSinkConnector
+  tasksMax: 1
+  # A failed task stays failed otherwise. Seven restarts in an hour, then it stops.
+  autoRestart: {enabled: true}
+  config:
+    topics: ex11.markets.trades.v1
+    topic2TableMap: ex11.markets.trades.v1=trades_connect
+    consumer.override.group.id: ex11.connect.trades
+    consumer.override.auto.offset.reset: earliest
+    # Batches. The sink inserts what one poll() returns, per partition. Kafka's defaults
+    # would mean an INSERT and two Keeper writes for every few trades, so the broker
+    # collects 5 seconds first, as the other two paths do.
+    consumer.override.fetch.min.bytes: 1048576
+    consumer.override.fetch.max.wait.ms: 5000
+    # A replay after a crash has to arrive as one batch, because the connector knows only
+    # the last range it wrote. Split into smaller polls, records of the batch in flight end
+    # up in the dead-letter topic instead of the table (measured, DESIGN §7.6).
+    consumer.override.max.poll.records: 20000
+    consumer.override.max.partition.fetch.bytes: 4194304
+    # After a crash the old consumer keeps its partitions for this long.
+    consumer.override.session.timeout.ms: 15000
+    # Kafka's coordinates become columns, as in the other tables.
+    transforms: origin,time
+    transforms.origin.type: org.apache.kafka.connect.transforms.InsertField$Value
+    transforms.origin.partition.field: kafka_partition
+    transforms.origin.offset.field: kafka_offset
+    transforms.origin.timestamp.field: kafka_timestamp
+    transforms.origin.static.field: written_by
+    transforms.origin.static.value: connect
+    # As text: ClickHouse would read the number of milliseconds as seconds (the year 9999),
+    # because best_effort below, which the RFC 3339 times need, takes any number for seconds.
+    transforms.time.type: org.apache.kafka.connect.transforms.TimestampConverter$Value
+    transforms.time.field: kafka_timestamp
+    transforms.time.target.type: string
+    transforms.time.format: yyyy-MM-dd'T'HH:mm:ss.SSS'Z'
+    hostname: clickhouse.clickhouse.svc.cluster.local
+    port: 8443
+    ssl: true
+    jdbcConnectionProperties: "?sslrootcert=/mnt/platform-ca/ca.crt"
+    database: ex11_markets
+    username: ${directory:/mnt/clickhouse:username}
+    password: ${directory:/mnt/clickhouse:password}
+    # The README's current client; without this the connector uses its old one.
+    client_version: V2
+    clickhouseSettings: date_time_input_format=best_effort
+    exactlyOnce: true
+    zkPath: /ex11_markets/connect_state
+    zkDatabase: connect_state
+    # Without it, records from before the last range stop the task after every crash,
+    # although they are in the table.
+    tolerateStateMismatch: true
+    # A record that isn't JSON goes to the dead-letter topic. So does a whole batch that
+    # the connector gives up on, which makes this topic part of the count.
+    errors.tolerance: all
+    errors.log.enable: true
+    errors.deadletterqueue.topic.name: ex11.connect.dlq
+    errors.deadletterqueue.context.headers.enable: true
