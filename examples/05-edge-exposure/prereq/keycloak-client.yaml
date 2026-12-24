@@ -1,0 +1,21 @@
+# Admin-applied by deploy.sh (pre-tenancy compromise): the client an outside user signs
+# in with. PUBLIC, because a command-line tool can't keep a secret; DEVICE, because it
+# has no browser of its own (../token.sh). Deleting the CR deletes the client.
+#
+# The operator can't express two things, so deploy.sh adds them with kcadm: the device
+# grant itself (the operator ignores DEVICE), and the mapper that puts the audience
+# ex-05-edge-exposure into this client's access tokens. No other client has it.
+apiVersion: k8s.keycloak.org/v2alpha1
+kind: KeycloakOIDCClient
+metadata:
+  name: ex-05-edge-exposure-cli
+  namespace: keycloak
+  labels:
+    examples.platform.archistrate.dev/name: 05-edge-exposure
+spec:
+  keycloakCRName: keycloak
+  realm: platform
+  client:
+    displayName: "ex 05-edge-exposure: command-line access from outside"
+    enabled: true
+    loginFlows: [DEVICE]

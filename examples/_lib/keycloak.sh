@@ -20,6 +20,11 @@
 #   ex_kc_group_ensure <group> <role...>     create a realm group that grants realm roles
 #   ex_kc_group_delete <group>               delete a realm group if present
 #   ex_kc_sa_grant <clientId> <role...>      grant realm roles to a client's service account
+#   ex_kc_client_id <clientId>               the client's internal id, empty if absent
+#   ex_kc_client_wait <clientId>             wait until the operator has created the client
+#   ex_kc_client_device_flow <clientId>      allow the device flow: the operator ignores
+#                                            DEVICE in a KeycloakOIDCClient's loginFlows
+#   ex_kc_client_audience <clientId> <aud>   put an audience into the client's access tokens
 #   ex_kc_sync_realm [args...]               run the platform's realm sync (kind)
 #   ex_kc_user_id <username>                 the user's id (Keycloak `sub`), empty if absent
 #   ex_kc_user_ensure <user> <pw> <group...> create or update a throwaway user (verified
@@ -134,6 +139,37 @@ ex_kc_sa_grant() {
     ex_kcadm add-roles -r "$EX_KC_REALM" --uusername "service-account-$client" --rolename "$role" >/dev/null
     ex_ok "granted $role to service-account-$client"
   done
+}
+
+ex_kc_client_id() {
+  ex_kcadm get clients -r "$EX_KC_REALM" -q "clientId=$1" --fields id --format csv --noquotes | head -1
+}
+
+ex_kc_client_wait() {
+  local client="$1" deadline=$((SECONDS + 120))
+  while [[ -z "$(ex_kc_client_id "$client")" ]]; do
+    (( SECONDS < deadline )) || ex_die "client $client is not in realm $EX_KC_REALM after 120s (kubectl -n $EX_KC_NAMESPACE describe keycloakoidcclients $client)."
+    sleep 3
+  done
+  ex_ok "client $client exists in realm $EX_KC_REALM"
+}
+
+ex_kc_client_device_flow() {
+  ex_kcadm update "clients/$(ex_kc_client_id "$1")" -r "$EX_KC_REALM" \
+    -s 'attributes."oauth2.device.authorization.grant.enabled"=true' >/dev/null
+  ex_ok "client $1 may use the device flow"
+}
+
+ex_kc_client_audience() {
+  local client="$1" audience="$2" mappers
+  mappers="clients/$(ex_kc_client_id "$client")/protocol-mappers/models"
+  if ! ex_kcadm get "$mappers" -r "$EX_KC_REALM" | jq -e --arg a "$audience" \
+      'any(.[]; .config."included.custom.audience" == $a)' >/dev/null; then
+    jq -n --arg a "$audience" '{name: "audience-\($a)", protocol: "openid-connect", protocolMapper: "oidc-audience-mapper",
+        config: {"included.custom.audience": $a, "access.token.claim": "true", "id.token.claim": "false"}}' \
+      | ex_kcadm create "$mappers" -r "$EX_KC_REALM" -f - >/dev/null
+  fi
+  ex_ok "access tokens of client $client carry the audience $audience"
 }
 
 # ex_kc_example_roles: realm roles named ex-<NN-name>-* (for ex_extra_leftovers).

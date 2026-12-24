@@ -1,0 +1,11 @@
+# Images built from this example (docs/adr/0002-workload-images.md).
+# tag = inputs-<sha256 of the Git tree hashes of `inputs`>[:12]; the manifests pin
+# the digest (scripts/images/pin.sh examples/05-edge-exposure).
+images:
+  - name: edge-mcp
+    repository: ghcr.io/archistrate/workloads/examples/05-edge-exposure/edge-mcp
+    context: .
+    dockerfile: examples/05-edge-exposure/Dockerfile
+    inputs:
+      - examples/05-edge-exposure/edge-mcp
+      - examples/05-edge-exposure/Dockerfile

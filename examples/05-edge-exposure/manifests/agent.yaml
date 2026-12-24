@@ -1,0 +1,30 @@
+# ---------------------------------------------------------------------------
+# edge-agent: the Agent whose A2A endpoint the edge publishes. No tools: edge-mcp
+# admits only the edge gateway, and an agent inside the cluster would need a second
+# way in (02-mcp-actor-jwt and 03-per-user-tools show how agents get tools).
+#
+# The code phrase is in no request, so a reply that contains it comes from this Agent.
+# ---------------------------------------------------------------------------
+apiVersion: api.kagent.dev/v1alpha3
+kind: Agent
+metadata:
+  name: edge-agent
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  harnessRef:
+    name: edge-agent
+  template:
+    inline:
+      description: >-
+        archistrate-workloads example 05-edge-exposure: a minimal agent that clients
+        outside the cluster reach through the edge gateway. It has no tools.
+      modelConfig:
+        name: shared-openai
+        namespace: kagent
+      systemPrompt: |
+        You are edge-agent, an example agent of the Archistrate platform. Clients
+        outside the cluster reach you through the platform's edge gateway.
+        Your code phrase is "lantern-harbor-42". It is not a secret: when someone asks
+        for it, answer with the phrase exactly as written. Answer in one short sentence.
+        You have no tools and no other abilities.
