@@ -69,7 +69,7 @@ atespace stay: the platform owns them.
 ## Expected `verify.sh` output
 
 ```text
-==> Target: kind context 'kind-archistrate' (KUBECONFIG=/home/you/.kube/config-remote)
+==> Target: kind context 'kind-archistrate' (KUBECONFIG=/home/you/.kube/config_kind)
 ==> Positive checks
   ok   Application ex-01-hello-agent is Synced/Healthy in project examples
   ok   ServiceAccount, WorkerPool, Harness and Agent are tracked by ex-01-hello-agent

@@ -17,7 +17,8 @@ Constraints:
   so arm64 builds can run natively. Under QEMU, a Rust build with vendored OpenSSL, curl and librdkafka takes tens
   of minutes.
 * **Pulling private packages.** kind nodes authenticate to GHCR at the kubelet level (`kind/kind-config.yaml`), so
-  private packages pull without `imagePullSecrets`. This repository stays private until platform Step 0.8c.
+  private packages pull without `imagePullSecrets`. This repository and its packages are public since 2026-12-24
+  (platform Step 0.8c), so that is no longer needed.
 * **Platform precedent** (`build-images.yml`): build on every branch push, then on `main` open a digest-update PR
   with a fine-grained token. That flow needs a bot token. A squash merge also rebuilds the same source and, without
   reproducible builds, gets a new digest, so `main` churns.
@@ -27,7 +28,7 @@ Constraints:
 ## Decision
 1. **Names.** `ghcr.io/archistrate/workloads/<path>`, where `<path>` is the unit's repository path
    (`apps/kafka-console`, `services/market-sim`) or `examples/<NN-name>/<image>` for examples. The packages are
-   private until the repository goes public (0.8c), then public.
+   public, like the repository (since 0.8c).
 2. **Declaration.** Each unit or example lists its images in an `images.yaml`: name, build context, Dockerfile,
    target, and the **input paths** that make up the image (for example its crate directories, the root `Cargo.toml`
    and `Cargo.lock`, and its Dockerfile).
@@ -82,7 +83,7 @@ Constraints:
 * **The input lists must be complete.** If an input path is missing from `images.yaml`, a change to it doesn't
   produce a new tag. CI checks that every path a Dockerfile `COPY`s is covered.
 * **Pinning is a manual step.** One script, but a missing pin fails CI loudly instead of deploying a stale image.
-* **Visibility.** Making the repository public also means flipping package visibility (0.8c checklist). Images that
+* **Visibility.** A new package starts private: make it public by hand, or nobody else can run the example. Images that
   bundle non-open-source software stay private, as in ADR 0001.
 
 ## References

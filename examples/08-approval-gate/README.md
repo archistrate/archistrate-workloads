@@ -107,7 +107,7 @@ A phone can't reach it on kind. The platform's HITL hub (Step 5.3) will bring re
 ## Run it
 
 ```bash
-export KUBECONFIG=~/.kube/config-remote
+export KUBECONFIG=~/.kube/config_kind
 examples/08-approval-gate/deploy.sh     # role, users, passwords, then the Application
 examples/08-approval-gate/verify.sh     # one agent run; ends with the 30-minute wait for the unanswered requests
 examples/08-approval-gate/teardown.sh

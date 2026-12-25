@@ -6,9 +6,9 @@
 
 ## Context
 Platform [ADR 0007](https://github.com/archistrate/archistrate-platform/blob/main/docs/adr/0007-licensing.md) licensed
-the platform under Apache-2.0 and deferred this repository's license to its creation (Step E.0). The repository is
-private until Step 0.8c, but the license of the first public commit stays attached to that code forever, so it is
-chosen now.
+the platform under Apache-2.0 and deferred this repository's license to its creation (Step E.0). The repository was
+private until 2026-12-24 (Step 0.8c), but the license of the first public commit stays attached to that code forever, so
+it is chosen now.
 
 This repository holds the examples (portfolio pieces), and later agents, MCP servers, harness adapters, services and
 the charter compiler. Most of it integrates Apache-2.0 upstreams (kagent, agentgateway, Agent Substrate, the MCP

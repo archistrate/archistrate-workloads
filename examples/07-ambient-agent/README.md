@@ -103,7 +103,7 @@ The platform's `agent-waker` (Step 4.4) will replace all of it for many agents: 
 ## Run it
 
 ```bash
-export KUBECONFIG=~/.kube/config-remote
+export KUBECONFIG=~/.kube/config_kind
 examples/07-ambient-agent/deploy.sh     # topics, clients, ACLs, then the Application
 examples/07-ambient-agent/verify.sh     # three agent runs, rarely four; fits about twice into an hour (the route's limit)
 examples/07-ambient-agent/teardown.sh   # stops the schedule first

@@ -26,7 +26,7 @@ examples/00-smoke/teardown.sh
 ## Expected `verify.sh` output
 
 ```text
-==> Target: kind context 'kind-archistrate' (KUBECONFIG=/home/you/.kube/config-remote)
+==> Target: kind context 'kind-archistrate' (KUBECONFIG=/home/you/.kube/config_kind)
 ==> Positive checks
   ok   Application ex-00-smoke is Synced/Healthy in project examples
   ok   ConfigMap ex-00-smoke/smoke has the message from Git
