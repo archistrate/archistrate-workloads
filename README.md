@@ -5,8 +5,9 @@ Building blocks and runnable examples for
 MCP servers, streaming apps and workflows. The platform repo owns the cluster: identity, data, messaging, observability
 and the agent runtimes. This repo owns what runs on it.
 
-> **Status:** skeleton (roadmap Step E.0). Only [`examples/`](examples/) has content. Building-block folders fill up
-> from Phase 2 onward, when the platform's tenant ApplicationSet starts discovering them.
+> **Status:** start with [`examples/`](examples/README.md): ten examples that deploy, verify themselves and tear down
+> again. The building-block folders are still empty; they fill up from
+> Phase 2 of the [roadmap](https://github.com/archistrate/archistrate-platform/blob/main/docs/roadmap/PLAN.md) onward.
 
 ## Layout
 
@@ -38,8 +39,12 @@ even though only kind is deployed today (portability rule 1).
 
 ## Examples
 
+They run on a local cluster that the platform's
+[quickstart](https://github.com/archistrate/archistrate-platform/blob/main/QUICKSTART.md) creates. Both repos and their
+images are public, so no GitHub token is needed.
+
 ```bash
-export KUBECONFIG=~/.kube/config-remote      # or whichever kind cluster use-cluster.sh selected
+export KUBECONFIG=~/.kube/config_kind        # the cluster that quickstart.sh created
 examples/00-smoke/deploy.sh
 examples/00-smoke/verify.sh
 examples/00-smoke/teardown.sh

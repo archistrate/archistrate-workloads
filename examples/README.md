@@ -18,15 +18,23 @@ Applications.
 | [06-egress-and-secrets](06-egress-and-secrets/) | An Agent calls one outside site with a token it never holds: Substrate's egress gateway puts it in on the way out. The token is in no environment, file or log of the sandbox. Every other site, subdomain and IP address is refused, and so are other atespaces and other Secrets | IDENTITIES.md §7.4 layer 2; platform ADR 0008 |
 | [07-ambient-agent](07-ambient-agent/) | An event on a Kafka topic, or a weekly schedule, wakes an agent, at most once. Argo Events and a Rust service call it as a machine identity that may start this one agent and no other, four times a minute. Duplicates start no second run, failing calls are retried and then dead-lettered | AUTH.md §3.4, IDENTITIES.md §7.6; platform ADR 0008 decision 6, ADR 0010 |
 | [08-approval-gate](08-approval-gate/) | An agent proposes, a person decides, a workflow acts. The agent's one tool submits one fixed Argo Workflow, which waits for an approver who signs in with Keycloak; silence counts as rejected. An admission policy stops forged approvals, extra parameters and other templates, also in calls that bypass the model and the tool server. The same request never acts twice | actor JWT → agentgateway → admission policy → Argo Workflows SSO (platform ADR 0011, AUTH.md §3.2) |
-| [11-kafka-markets](11-kafka-markets/) | A Kafka streaming lab (platform Phase K). K.1: a deterministic market-data generator produces into Kafka as its own identity from a platform-admitted application namespace; keys land where Java's partitioner puts them; the brokers refuse writes outside each identity's ACLs and clients without a valid token; teardown removes topics, ACLs, Keycloak clients and the RustFS bucket | Kafka OAUTHBEARER + `KafkaUser` ACLs (platform AUTH.md §4.1, §4.7); platform ADR 0010 |
+| [11-kafka-markets](11-kafka-markets/) | A Kafka streaming lab. A deterministic market-data generator feeds Kafka, and a web console shows and controls the lab: messages, consumer groups, deliberate crashes and their evidence. Trades continue into a Parquet lake, Spark and ClickHouse. Every component has its own identity, and the brokers refuse writes outside its ACLs and clients without a valid token. Teardown removes topics, ACLs, Keycloak clients and the RustFS bucket | Kafka OAUTHBEARER + `KafkaUser` ACLs (platform AUTH.md §4.1, §4.7); platform ADR 0010 |
 
 ## Run one
 
-Prerequisites: a kind cluster built from archistrate-platform (`kind/scripts/quickstart.sh`), selected with
-`use-cluster.sh` (for example `export KUBECONFIG=~/.kube/config-remote`); `kubectl`, `jq`, `git`; and the
-archistrate-platform clone next to this one (some helpers call its scripts).
+Prerequisites:
+* a kind cluster from the platform's
+  [quickstart](https://github.com/archistrate/archistrate-platform/blob/main/QUICKSTART.md);
+* `kubectl`, `jq` and `git`;
+* the archistrate-platform clone next to this one, because some helpers call its scripts;
+* for the examples with an agent (`01` to `08`): kagent with an OpenAI key. Export `OPENAI_API_KEY` before
+  `quickstart.sh up`, or add it later with `scripts/bootstrap/deploy-kagent.sh kind` in the platform clone. The
+  agents' answers cost a little on your OpenAI account.
+
+No GitHub token is needed. An example that needs more says so in its own README.
 
 ```bash
+export KUBECONFIG=~/.kube/config_kind   # the cluster that quickstart.sh created; for a remote one, see use-cluster.sh
 examples/00-smoke/deploy.sh             # idempotent; waits until Synced/Healthy
 examples/00-smoke/verify.sh             # positive + negative checks
 examples/00-smoke/teardown.sh           # idempotent; ends with the leftover check
